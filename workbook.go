@@ -248,6 +248,8 @@ func (f *File) deleteWorkbookRels(relType, relTarget string) (string, error) {
 // workbookReader provides a function to get the pointer to the workbook.xml
 // structure after deserialization.
 func (f *File) workbookReader() (*xlsxWorkbook, error) {
+	f.readMu.Lock()
+	defer f.readMu.Unlock()
 	var err error
 	if f.WorkBook == nil {
 		wbPath := f.getWorkbookPath()

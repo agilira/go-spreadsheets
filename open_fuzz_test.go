@@ -124,7 +124,7 @@ func TestOpenBrokenRich(t *testing.T) {
 				if other == name && content == "" { // the part is not there
 					continue
 				}
-				p, _ := w.Create(other)
+				p, _ := w.CreateHeader(&zip.FileHeader{Name: other}) // not compressed: there are thousands of them
 				if other == name {
 					_, _ = p.Write([]byte(content))
 					continue
@@ -165,7 +165,7 @@ func openWith(t *testing.T, which int, content []byte) {
 		var buf bytes.Buffer
 		archive := zip.NewWriter(&buf)
 		for i, part := range openParts {
-			w, err := archive.Create(part.name)
+			w, err := archive.CreateHeader(&zip.FileHeader{Name: part.name})
 			if err != nil {
 				t.Fatal(err)
 			}

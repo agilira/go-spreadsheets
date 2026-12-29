@@ -62,6 +62,20 @@ var duplicateHelperFunc = [3]func(*File, *xlsxWorksheet, string, int, int) error
 //	    fmt.Println()
 //	}
 func (f *File) GetRows(sheet string, opts ...Options) ([][]string, error) {
+	if ws := f.sheetAtOnce(sheet); ws != nil {
+		values := make([][]string, 0, 64)
+		if f.loadedValues(ws, f.getOptions(opts...).RawCellValue, func(col, row int, value string, formula bool) {
+			if value == "" && !formula {
+				return
+			}
+			for len(values) < row {
+				values = append(values, nil)
+			}
+			values[row-1] = append(appendSpace(col-len(values[row-1]), values[row-1]), value)
+		}) {
+			return values, nil
+		}
+	}
 	rows, err := f.Rows(sheet)
 	if err != nil {
 		return nil, err
@@ -70,8 +84,9 @@ func (f *File) GetRows(sheet string, opts ...Options) ([][]string, error) {
 	for rows.Next() {
 		cur++
 		row, err := rows.Columns(opts...)
-		if err != nil {
-			break
+		if err != nil { // what follows cannot be read: not said, it would seem not there
+			_ = rows.Close()
+			return results[:maxVal], err
 		}
 		if len(row) > 0 {
 			if emptyRows := cur - maxVal - 1; emptyRows > 0 {
@@ -284,7 +299,6 @@ func (cell *xlsxC) cellXMLAttrHandler(start *xml.StartElement) error {
 
 // cellXMLHandler parse the cell XML element of the worksheet.
 func (cell *xlsxC) cellXMLHandler(decoder *xml.Decoder, start *xml.StartElement) error {
-	cell.XMLName = start.Name
 	err := cell.cellXMLAttrHandler(start)
 	if err != nil {
 		return err
@@ -977,7 +991,8 @@ func (ws *xlsxWorksheet) checkRow() error {
 		}
 		// check and fill the cell without r attribute in a row element
 		var cols, lastCol int
-		for idx, cell := range rowData.C {
+		for idx := range rowData.C {
+			cell := &rowData.C[idx]
 			cols++
 			if cell.R != "" {
 				col, _, err := CellNameToCoordinates(cell.R)
@@ -1046,8 +1061,8 @@ func (ws *xlsxWorksheet) checkEmptyCells() error {
 		if err != nil {
 			continue
 		}
-		for _, c := range cells {
-			if c.R != "" {
+		for i := range cells {
+			if cells[i].R != "" {
 				own++
 			}
 		}

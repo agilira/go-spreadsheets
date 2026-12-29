@@ -80,35 +80,39 @@ func TestStreamWriter(t *testing.T) {
 
 	assert.NoError(t, streamWriter.SetRow("A9", []interface{}{math.NaN(), math.Inf(0), math.Inf(-1)}))
 
-	for rowID := 10; rowID <= 51200; rowID++ {
+	// more than is held: the rest goes through a temporary file
+	long := strings.Repeat("a long text ", 10)
+	for rowID := 10; rowID <= 5009; rowID++ {
 		row := make([]interface{}, 50)
-		for colID := 0; colID < 50; colID++ {
-			row[colID] = rand.Intn(640000)
+		for colID := 0; colID < 50; colID += 2 {
+			row[colID], row[colID+1] = rand.Intn(640000), long
 		}
 		cell, _ := CoordinatesToCellName(1, rowID)
 		assert.NoError(t, streamWriter.SetRow(cell, row))
 	}
 
+	assert.NotNil(t, streamWriter.rawData.tmp)
 	assert.NoError(t, streamWriter.Flush())
 	// Save spreadsheet by the given path
 	assert.NoError(t, file.SaveAs(filepath.Join("test", "TestStreamWriter.xlsx")))
 
 	// Test set cell column overflow
-	assert.ErrorIs(t, streamWriter.SetRow("XFD51201", []interface{}{"A", "B", "C"}), ErrColumnNumber)
+	assert.ErrorIs(t, streamWriter.SetRow("XFD5010", []interface{}{"A", "B", "C"}), ErrColumnNumber)
 	assert.NoError(t, file.Close())
 
 	// Test close temporary file error
 	file = NewFile(Options{TmpDir: os.TempDir()})
 	streamWriter, err = file.NewStreamWriter("Sheet1")
 	assert.NoError(t, err)
-	for rowID := 10; rowID <= 25600; rowID++ {
+	for rowID := 10; rowID <= 5009; rowID++ {
 		row := make([]interface{}, 50)
-		for colID := 0; colID < 50; colID++ {
-			row[colID] = rand.Intn(640000)
+		for colID := 0; colID < 50; colID += 2 {
+			row[colID], row[colID+1] = rand.Intn(640000), long
 		}
 		cell, _ := CoordinatesToCellName(1, rowID)
 		assert.NoError(t, streamWriter.SetRow(cell, row))
 	}
+	assert.NotNil(t, streamWriter.rawData.tmp)
 	assert.NoError(t, streamWriter.rawData.Close())
 	assert.Error(t, streamWriter.Flush())
 
@@ -149,7 +153,7 @@ func TestStreamWriter(t *testing.T) {
 		cells += len(row)
 	}
 	assert.NoError(t, rows.Close())
-	assert.Equal(t, 2559562, cells)
+	assert.Equal(t, 250012, cells)
 	// Save spreadsheet with password.
 	assert.NoError(t, file.SaveAs(filepath.Join("test", "EncryptionTestStreamWriter.xlsx"), Options{Password: "password"}))
 	assert.NoError(t, file.Close())
@@ -382,7 +386,10 @@ func TestStreamSetRowNilValues(t *testing.T) {
 	assert.NoError(t, streamWriter.Flush())
 	ws, err := file.workSheetReader("Sheet1")
 	assert.NoError(t, err)
-	assert.NotEqual(t, ws.SheetData.Row[0].C[0].XMLName.Local, "c")
+	assert.False(t, ws.SheetData.Row[0].C[0].hasValue())
+	written := string(file.readXML("xl/worksheets/sheet1.xml"))
+	assert.NotContains(t, written, `<c r="A1"`)
+	assert.Contains(t, written, `<c r="C1"`)
 }
 
 func TestStreamSetRowWithStyle(t *testing.T) {

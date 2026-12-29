@@ -131,6 +131,7 @@ func (f *File) NewStreamWriter(sheet string) (*StreamWriter, error) {
 		return nil, err
 	}
 
+	f.textsLost.Store(true) // what the sheet had goes
 	sheetXMLPath, _ := f.getSheetXMLPath(sheet)
 	if f.streams == nil {
 		f.streams = make(map[string]*StreamWriter)
@@ -568,7 +569,7 @@ func (sw *StreamWriter) MergeCell(topLeftCell, bottomRightCell string) error {
 // setCellFormula provides a function to set formula of a cell.
 func setCellFormula(c *xlsxC, formula string) {
 	if formula != "" {
-		c.T, c.F = "str", &xlsxF{Content: formula}
+		c.T, c.F = "str", &xlsxF{Content: storedTables(formula)}
 	}
 }
 
@@ -649,11 +650,9 @@ func setCellIntFunc(c *xlsxC, val interface{}) {
 // writeCell constructs a cell XML and writes it to the buffer.
 func writeCell(buf *bufferedWriter, c xlsxC) {
 	_, _ = buf.WriteString(`<c`)
-	if c.XMLSpace.Value != "" {
-		_, _ = buf.WriteString(` xml:`)
-		_, _ = buf.WriteString(c.XMLSpace.Name.Local)
-		_, _ = buf.WriteString(`="`)
-		_, _ = buf.WriteString(c.XMLSpace.Value)
+	if c.XMLSpace != "" {
+		_, _ = buf.WriteString(` xml:space="`)
+		_, _ = buf.WriteString(string(c.XMLSpace))
 		_, _ = buf.WriteString(`"`)
 	}
 	_, _ = buf.WriteString(` r="`)

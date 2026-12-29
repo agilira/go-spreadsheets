@@ -7,7 +7,6 @@
 package spreadsheets
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -113,6 +112,9 @@ func lookupLine(arg formulaArg, last bool) []*formulaArg {
 	at := 0
 	if last {
 		at = width - 1
+	}
+	if arg.Type == ArgMatrix {
+		return columnLine(arg, at)
 	}
 	return lookupColumn(matrix, at)
 }
@@ -367,7 +369,7 @@ var knownFunctions = sync.OnceValue(func() map[string]bool {
 // defines, its tables, how it counts the days.
 type calcBook struct {
 	names    map[string]string
-	tables   map[string]bool
+	tables   map[string]*calcTable
 	date1904 bool
 	filters  map[string][]*xlsxAutoFilter // of the tables, by worksheet
 }
@@ -376,7 +378,7 @@ func (f *File) calcBook() *calcBook {
 	if kept := f.calcNames.Load(); kept != nil {
 		return kept
 	}
-	book := &calcBook{names: map[string]string{}, tables: map[string]bool{}, filters: map[string][]*xlsxAutoFilter{}}
+	book := &calcBook{names: map[string]string{}, tables: map[string]*calcTable{}, filters: map[string][]*xlsxAutoFilter{}}
 	for _, name := range f.GetDefinedName() {
 		scope := name.Scope
 		if scope == "Workbook" {
@@ -387,14 +389,19 @@ func (f *File) calcBook() *calcBook {
 	for _, sheet := range f.GetSheetList() {
 		tables, _ := f.GetTables(sheet)
 		for _, table := range tables {
-			book.tables[strings.ToLower(table.Name)] = true
 			content, ok := f.Pkg.Load(table.tableXML)
 			if !ok {
 				continue
 			}
-			var t xlsxTable
-			if err := f.xmlNewDecoder(bytes.NewReader(namespaceStrictToTransitional(content.([]byte)))).Decode(&t); err == nil && t.AutoFilter != nil {
+			t, err := f.decodeTable(content.([]byte))
+			if err != nil {
+				continue
+			}
+			if t.AutoFilter != nil {
 				book.filters[sheet] = append(book.filters[sheet], t.AutoFilter)
+			}
+			if own, ok := f.tableOf(sheet, &t); ok {
+				book.tables[strings.ToLower(table.Name)] = own
 			}
 		}
 	}

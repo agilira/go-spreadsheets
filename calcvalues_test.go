@@ -140,7 +140,7 @@ func TestFormulaValues(t *testing.T) {
 // What cannot be worked out is said, whatever hides it, and left as it was.
 func TestFormulaUnknownSaid(t *testing.T) {
 	for _, formula := range []string{
-		"IFERROR(_xlfn.LET(_xlpm.x,1,_xlpm.x+1),0)", "IFERROR(FOO(C3),0)", "IFERROR(SUM(Vendite),0)", "IFERROR(\"29/12/2026\"+1,0)",
+		"IFERROR(_xlfn.LET(_xlpm.x,1,_xlpm.x+1),0)", "IFERROR(FOO(C3),0)", "IFERROR(\"29/12/2026\"+1,0)",
 		"IFERROR(\"1,000\"+1,0)", "IFERROR(_xlfn.NUMBERVALUE(\"1,5\"),0)", "ISREF(INDEX(A1:A3,1))", "LARGE(A1:A3,1.5)", "SUM(INDEX(A1:B3,2))", "IFERROR(_xlfn.AGGREGATE(9,6,A1:A3*1),0)", "IFERROR(\"1 1/2\"+1,0)", "IFERROR(\"12/2026\"+0,0)", "IFERROR(DATEVALUE(\"12/29/2026\"),0)", "IFERROR(SUMPRODUCT(ROW(B:B)*(B:B>0)),0)", "IFERROR(INDIRECT(\"R[1]C\",FALSE),0)",
 		"COUNTIF(A1:A3,\"<1 Jan 2020\")", "COUNTIF(A1:A3,\"<1,000\")", "SUMIFS(A1:A3,A1:A3,\"<01-gen-2030\")", "COUNTIF(A1:A3,\"$10\")", "COUNTIF(A1:A3,\"<31/12/2026\")", "TEXT(46385,\"gg/mm/aaaa\")", "SUMPRODUCT(CUMIPMT(A1:A3,2,3,1,1,0))", "SUMPRODUCT(N(INDIRECT(\"A\"&ROW(A1:A3))))",
 	} {

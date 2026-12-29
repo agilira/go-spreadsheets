@@ -82,20 +82,7 @@ func (f *File) AddTable(sheet string, table *Table) error {
 	if err != nil {
 		return err
 	}
-	var exist bool
-	f.Pkg.Range(func(k, v interface{}) bool {
-		if strings.Contains(k.(string), "xl/tables/table") {
-			var t xlsxTable
-			if err := f.xmlNewDecoder(bytes.NewReader(namespaceStrictToTransitional(v.([]byte)))).
-				Decode(&t); err != nil && err != io.EOF {
-				return true
-			}
-			if exist = t.Name == options.Name; exist {
-				return false
-			}
-		}
-		return true
-	})
+	last, exist := f.scanTables(options.Name)
 	if exist {
 		return ErrExistsTableName
 	}
@@ -106,7 +93,10 @@ func (f *File) AddTable(sheet string, table *Table) error {
 	}
 	// Correct table reference range, such correct C1:B3 to B1:C3.
 	_ = sortCoordinates(coordinates)
-	tableID := f.countTables() + 1
+	if f.tableOver(sheet, "", []int{coordinates[0], coordinates[1], coordinates[2], max(coordinates[3], coordinates[1]+1)}) {
+		return ErrTableOverlap
+	}
+	tableID := last + 1
 	sheetRelationshipsTableXML := "../tables/table" + strconv.Itoa(tableID) + ".xml"
 	tableXML := strings.ReplaceAll(sheetRelationshipsTableXML, "..", "xl")
 	// Add first table for given sheet.
@@ -143,9 +133,8 @@ func (f *File) GetTables(sheet string) ([]Table, error) {
 			if !ok {
 				continue
 			}
-			var t xlsxTable
-			if err := f.xmlNewDecoder(bytes.NewReader(namespaceStrictToTransitional(content.([]byte)))).
-				Decode(&t); err != nil && err != io.EOF {
+			t, err := f.decodeTable(content.([]byte))
+			if err != nil {
 				return tables, err
 			}
 			table := Table{
@@ -154,6 +143,8 @@ func (f *File) GetTables(sheet string) ([]Table, error) {
 				tableXML: tableXML,
 				Range:    t.Ref,
 				Name:     t.Name,
+
+				TotalsRowCount: t.TotalsRowCount,
 			}
 			if t.TableStyleInfo != nil {
 				table.StyleName = t.TableStyleInfo.Name
@@ -180,21 +171,15 @@ func (f *File) DeleteTable(name string) error {
 	f.clearCalcCache()
 	for sheet, tables := range tbls {
 		for _, table := range tables {
-			if table.Name != name {
+			if !strings.EqualFold(table.Name, name) {
 				continue
 			}
 			ws, _ := f.workSheetReader(sheet)
 			for i, tbl := range ws.TableParts.TableParts {
 				if tbl.RID == table.rID {
-					ws.TableParts.TableParts = append(ws.TableParts.TableParts[:i], ws.TableParts.TableParts[i+1:]...)
-					f.Pkg.Delete(table.tableXML)
-					_ = f.removeContentTypesPart(ContentTypeSpreadSheetMLTable, "/"+table.tableXML)
-					f.deleteSheetRelationships(sheet, tbl.RID)
+					f.dropTable(ws, sheet, i)
 					break
 				}
-			}
-			if ws.TableParts.Count = len(ws.TableParts.TableParts); ws.TableParts.Count == 0 {
-				ws.TableParts = nil
 			}
 			return err
 		}
@@ -216,10 +201,42 @@ func (f *File) getTables() (map[string][]Table, error) {
 	return tables, nil
 }
 
+// tableHead is the number and the name of a table, without reading all of it.
+func (f *File) tableHead(content []byte) (int, string, error) {
+	decoder := f.xmlNewDecoder(bytes.NewReader(content))
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return 0, "", nil
+		}
+		if err != nil {
+			return 0, "", err
+		}
+		if start, ok := token.(xml.StartElement); ok {
+			id, name := 0, ""
+			for _, a := range start.Attr {
+				switch a.Name.Local {
+				case "id":
+					id, err = strconv.Atoi(strings.TrimSpace(a.Value))
+				case "name":
+					name = a.Value
+				}
+			}
+			return id, name, err
+		}
+	}
+}
+
 // countTables provides a function to get table files count storage in the
 // folder xl/tables.
 func (f *File) countTables() int {
-	count := 0
+	count, _ := f.scanTables("")
+	return count
+}
+
+// scanTables is the last number a table has, and whether one is named so.
+func (f *File) scanTables(named string) (int, bool) {
+	count, exist := 0, false
 	f.Pkg.Range(func(k, v interface{}) bool {
 		if strings.Contains(k.(string), "xl/tables/tableSingleCells") {
 			var cells xlsxSingleXMLCells
@@ -235,19 +252,17 @@ func (f *File) countTables() int {
 			}
 		}
 		if strings.Contains(k.(string), "xl/tables/table") {
-			var t xlsxTable
-			if err := f.xmlNewDecoder(bytes.NewReader(namespaceStrictToTransitional(v.([]byte)))).
-				Decode(&t); err != nil && err != io.EOF {
+			id, name, err := f.tableHead(v.([]byte))
+			if err != nil {
 				count++
 				return true
 			}
-			if count < t.ID {
-				count = t.ID
-			}
+			exist = exist || named != "" && strings.EqualFold(name, named)
+			count = max(count, id)
 		}
 		return true
 	})
-	return count
+	return count, exist
 }
 
 // addSheetTable provides a function to add tablePart element to
@@ -266,60 +281,6 @@ func (f *File) addSheetTable(sheet string, rID int) error {
 	ws.TableParts.Count++
 	ws.TableParts.TableParts = append(ws.TableParts.TableParts, table)
 	return err
-}
-
-// setTableColumns provides a function to set cells value in header row for the
-// table.
-func (f *File) setTableColumns(sheet string, showHeaderRow bool, x1, y1, x2 int, tbl *xlsxTable) error {
-	var (
-		idx            int
-		header         []string
-		tableColumns   []*xlsxTableColumn
-		getTableColumn = func(name string) *xlsxTableColumn {
-			if tbl != nil && tbl.TableColumns != nil {
-				for _, column := range tbl.TableColumns.TableColumn {
-					if column.Name == name {
-						return column
-					}
-				}
-			}
-			return nil
-		}
-	)
-	for i := x1; i <= x2; i++ {
-		idx++
-		cell, err := CoordinatesToCellName(i, y1)
-		if err != nil {
-			return err
-		}
-		name, _ := f.GetCellValue(sheet, cell, Options{RawCellValue: true})
-		if _, err := strconv.Atoi(name); err == nil {
-			if showHeaderRow {
-				_ = f.SetCellStr(sheet, cell, name)
-			}
-		}
-		if name == "" || inStrSlice(header, name, true) != -1 {
-			name = "Column" + strconv.Itoa(idx)
-			if showHeaderRow {
-				_ = f.SetCellStr(sheet, cell, name)
-			}
-		}
-		header = append(header, name)
-		if column := getTableColumn(name); column != nil {
-			column.ID, column.DataDxfID, column.QueryTableFieldID = idx, 0, 0
-			tableColumns = append(tableColumns, column)
-			continue
-		}
-		tableColumns = append(tableColumns, &xlsxTableColumn{
-			ID:   idx,
-			Name: name,
-		})
-	}
-	tbl.TableColumns = &xlsxTableColumns{
-		Count:       len(tableColumns),
-		TableColumn: tableColumns,
-	}
-	return nil
 }
 
 // checkDefinedName check whether there are illegal characters in the defined
@@ -390,7 +351,15 @@ func (f *File) addTable(sheet, tableXML string, x1, y1, x2, y2, i int, opts *Tab
 			ShowColumnStripes: opts.ShowColumnStripes,
 		},
 	}
-	_ = f.setTableColumns(sheet, !hideHeaderRow, x1, y1, x2, &t)
+	if hideHeaderRow { // their names are of the row above, that is no part of it
+		t.TableColumns = &xlsxTableColumns{}
+		for col := x1; col <= x2; col++ {
+			cell, _ := CoordinatesToCellName(col, y1-1)
+			head, _ := f.GetCellValue(sheet, cell, Options{RawCellValue: true})
+			t.TableColumns.TableColumn = append(t.TableColumns.TableColumn, &xlsxTableColumn{Name: storedColumnName(head)})
+		}
+	}
+	_, _ = f.setTableColumns(sheet, !hideHeaderRow, x1, y1, x2, &t)
 	if hideHeaderRow {
 		t.AutoFilter = nil
 		t.HeaderRowCount = intPtr(0)

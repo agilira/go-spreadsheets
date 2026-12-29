@@ -61,6 +61,8 @@ var (
 	// ErrExistsTableName defined the error message on given table already
 	// exists.
 	ErrExistsTableName = errors.New("the same name table already exists")
+	// ErrTableOverlap is of a table over cells another one has already.
+	ErrTableOverlap = errors.New("another table has some of these cells")
 	// ErrFillType defined the error message on receive an invalid fill type.
 	ErrFillType = errors.New("fill type value must be one of 'gradient' or 'pattern'")
 	// ErrFillGradientColor defined the error message on receive an invalid fill
@@ -213,6 +215,9 @@ var (
 	// ErrWorkbookPassword defined the error message on receiving the incorrect
 	// workbook password.
 	ErrWorkbookPassword = errors.New("the supplied open workbook password is not correct")
+	// ErrWorkbookTampered is of an encrypted file that is not as it was
+	// written: damaged, or changed by who had not its password.
+	ErrWorkbookTampered = errors.New("the encrypted workbook is damaged or was changed")
 )
 
 // ErrSheetNotExist defined an error of sheet that does not exist.

@@ -570,29 +570,34 @@ func TestAdjustFormula(t *testing.T) {
 	assert.Equal(t, newCellNameToCoordinatesError("-", newInvalidCellNameError("-")), f.adjustFormula("Sheet1", "Sheet1", &xlsxC{F: &xlsxF{Ref: "-"}}, rows, 0, 0))
 	assert.Equal(t, ErrColumnNumber, f.adjustFormula("Sheet1", "Sheet1", &xlsxC{F: &xlsxF{Ref: "XFD1:XFD1"}}, columns, 0, 1))
 
-	_, err := f.adjustFormulaRef("Sheet1", "Sheet1", "XFE1", false, columns, 0, 1)
-	assert.Equal(t, ErrColumnNumber, err)
-	_, err = f.adjustFormulaRef("Sheet1", "Sheet1", "XFD1", false, columns, 0, 1)
-	assert.Equal(t, ErrColumnNumber, err)
+	// what is pushed off the sheet is #REF!, as in Excel
+	pushed, err := f.adjustFormulaRef("Sheet1", "Sheet1", "XFD1", false, columns, 0, 1)
+	assert.NoError(t, err)
+	assert.Equal(t, "#REF!", pushed)
 
 	f = NewFile()
 	assert.NoError(t, f.SetCellFormula("Sheet1", "B1", "XFD1"))
-	assert.Equal(t, ErrColumnNumber, f.InsertCols("Sheet1", "A", 1))
+	assert.NoError(t, f.InsertCols("Sheet1", "A", 1))
+	assertFormula(t, f, "C1", "#REF!")
 
 	assert.NoError(t, f.SetCellFormula("Sheet1", "B2", fmt.Sprintf("A%d", TotalRows)))
-	assert.Equal(t, ErrMaxRows, f.InsertRows("Sheet1", 1, 1))
+	assert.NoError(t, f.InsertRows("Sheet1", 1, 1))
+	assertFormula(t, f, "B3", "#REF!")
 
 	f = NewFile()
 	assert.NoError(t, f.SetCellFormula("Sheet1", "B3", "SUM(1048576:1:2)"))
-	assert.Equal(t, ErrMaxRows, f.InsertRows("Sheet1", 1, 1))
+	assert.NoError(t, f.InsertRows("Sheet1", 1, 1))
+	assertFormula(t, f, "B4", "SUM(#REF!)")
 
 	f = NewFile()
 	assert.NoError(t, f.SetCellFormula("Sheet1", "B3", "SUM(XFD:A:B)"))
-	assert.Equal(t, ErrColumnNumber, f.InsertCols("Sheet1", "A", 1))
+	assert.NoError(t, f.InsertCols("Sheet1", "A", 1))
+	assertFormula(t, f, "C3", "SUM(#REF!)")
 
 	f = NewFile()
 	assert.NoError(t, f.SetCellFormula("Sheet1", "B3", "SUM(A:B:XFD)"))
-	assert.Equal(t, ErrColumnNumber, f.InsertCols("Sheet1", "A", 1))
+	assert.NoError(t, f.InsertCols("Sheet1", "A", 1))
+	assertFormula(t, f, "C3", "SUM(#REF!)")
 
 	// Test adjust formula with defined name in formula text
 	f = NewFile()
@@ -974,10 +979,11 @@ func TestAdjustFormula(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, "12", result)
 
-		// Test adjust array formula with invalid range reference
+		// Test adjust array formula of a cell pushed off the sheet
 		formulaType, ref = STCellFormulaTypeArray, "E1:E2"
 		assert.NoError(t, f.SetCellFormula("Sheet1", "E1", "XFD1:XFD1", FormulaOpts{Ref: &ref, Type: &formulaType}))
-		assert.Equal(t, ErrColumnNumber, f.InsertCols("Sheet1", "A", 1))
+		assert.NoError(t, f.InsertCols("Sheet1", "A", 1))
+		assertFormula(t, f, "F1", "#REF!")
 	})
 }
 
@@ -1079,7 +1085,7 @@ func TestAdjustConditionalFormats(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Len(t, opts, 2)
 		assert.Equal(t, format, opts["D1:D2"])
-		assert.Equal(t, format, opts["D4:D4"])
+		assert.Equal(t, format, opts["D4"])
 	})
 }
 
@@ -1144,8 +1150,12 @@ func TestAdjustDataValidations(t *testing.T) {
 	assert.NoError(t, dv.SetRange("Sheet1!A1048576", "Sheet1!XFD1", DataValidationTypeWhole, DataValidationOperatorBetween))
 	dv.SetError(DataValidationErrorStyleStop, "error title", "error body")
 	assert.NoError(t, f.AddDataValidation("Sheet1", dv))
-	assert.Equal(t, ErrColumnNumber, f.InsertCols("Sheet1", "A", 1))
-	assert.Equal(t, ErrMaxRows, f.InsertRows("Sheet1", 1, 1))
+	// what is pushed off the sheet is #REF!, as in Excel
+	assert.NoError(t, f.InsertCols("Sheet1", "A", 1))
+	assert.NoError(t, f.InsertRows("Sheet1", 1, 1))
+	dvs, err = f.GetDataValidations("Sheet1")
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"#REF!", "#REF!"}, []string{dvs[len(dvs)-1].Formula1, dvs[len(dvs)-1].Formula2})
 
 	ws, ok := f.Sheet.Load("xl/worksheets/sheet1.xml")
 	assert.True(t, ok)
@@ -1308,7 +1318,7 @@ func TestAdjustDefinedNames(t *testing.T) {
 	assert.NoError(t, f.InsertRows("Sheet2", 1, 1))
 	definedNames := f.GetDefinedName()
 	for i, expected := range []string{
-		"Sheet1!$XFD$2",
+		"#REF!", // pushed off the sheet
 		"Sheet2!$D$2",
 		"Sheet2!$D$2:$E$3",
 		"Sheet2!$D1:D$3",
@@ -1346,4 +1356,11 @@ func TestAdjustDefinedNames(t *testing.T) {
 	f.WorkBook = nil
 	f.Pkg.Store(defaultXMLPathWorkbook, MacintoshCyrillicCharset)
 	assert.EqualError(t, f.adjustDefinedNames("Sheet1", columns, 0, 0), "XML syntax error on line 1: invalid UTF-8")
+}
+
+func assertFormula(t *testing.T, f *File, cell, want string) {
+	t.Helper()
+	got, err := f.GetCellFormula("Sheet1", cell)
+	assert.NoError(t, err)
+	assert.Equal(t, want, got, cell)
 }

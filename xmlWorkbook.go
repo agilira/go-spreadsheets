@@ -22,6 +22,7 @@ type xlsxRelationships struct {
 	mu            sync.Mutex
 	XMLName       xml.Name           `xml:"http://schemas.openxmlformats.org/package/2006/relationships Relationships"`
 	Relationships []xlsxRelationship `xml:"Relationship"`
+	last          int                // the number of the last ID given
 }
 
 // xlsxRelationship contains relations which maps id and XML.

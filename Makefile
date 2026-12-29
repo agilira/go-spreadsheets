@@ -84,10 +84,13 @@ lint: staticcheck errcheck ## Run all linters
 security: gosec govulcheck ## Run security checks
 	@echo "$(GREEN)Security checks completed.$(NC)"
 
-fuzz: ## Run the fuzz tests, of the formulas and of the files, for 30 seconds each
+fuzz: ## Run the fuzz tests, of formulas, numbers, rows and files, for 30 seconds each
 	@echo "$(YELLOW)Running fuzz tests...$(NC)"
-	go test -run=xxx -fuzz=FuzzFormula$$ -fuzztime=30s .
-	go test -run=xxx -fuzz=FuzzOpen$$ -fuzztime=30s -parallel=4 .
+	go test -run=xxx -fuzz=FuzzFormula$$ -fuzztime=30s -fuzzminimizetime=20x .
+	go test -run=xxx -fuzz=FuzzReferences$$ -fuzztime=30s -fuzzminimizetime=20x .
+	go test -run=xxx -fuzz=FuzzReadRows$$ -fuzztime=30s -fuzzminimizetime=20x .
+	go test -run=xxx -fuzz=FuzzCompareNumbers$$ -fuzztime=30s -fuzzminimizetime=20x .
+	go test -run=xxx -fuzz=FuzzOpen$$ -fuzztime=30s -fuzzminimizetime=20x -parallel=4 .
 	@echo "$(GREEN)Fuzz tests completed.$(NC)"
 
 check: fmt vet lint security test ## Run all checks (format, vet, lint, security, test)

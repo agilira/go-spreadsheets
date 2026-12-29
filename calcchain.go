@@ -15,6 +15,8 @@ import (
 	"bytes"
 	"encoding/xml"
 	"io"
+	"slices"
+	"strings"
 )
 
 // calcChainReader provides a function to get the pointer to the structure
@@ -25,6 +27,11 @@ func (f *File) calcChainReader() (*xlsxCalcChain, error) {
 		if err := f.xmlNewDecoder(bytes.NewReader(namespaceStrictToTransitional(f.readXML(defaultXMLPathCalcChain)))).
 			Decode(f.CalcChain); err != nil && err != io.EOF {
 			return f.CalcChain, err
+		}
+		for i, c := range f.CalcChain.C { // with none said, the sheet is that of the one before
+			if c.I == 0 && i > 0 {
+				f.CalcChain.C[i].I = f.CalcChain.C[i-1].I
+			}
 		}
 	}
 	return f.CalcChain, nil
@@ -42,13 +49,15 @@ func (f *File) calcChainWriter() {
 // deleteCalcChain provides a function to remove cell reference on the
 // calculation chain.
 func (f *File) deleteCalcChain(index int, cell string) error {
+	f.chainMu.Lock()
+	defer f.chainMu.Unlock()
 	calc, err := f.calcChainReader()
 	if err != nil {
 		return err
 	}
 	if calc != nil {
-		calc.C = xlsxCalcChainCollection(calc.C).Filter(func(c xlsxCalcChainC) bool {
-			return (c.I != index || c.R != cell) && (c.I != index || cell != "") && (c.I != 0 || c.R != cell)
+		calc.C = slices.DeleteFunc(calc.C, func(c xlsxCalcChainC) bool {
+			return c.I == index && (cell == "" || c.R == cell) || c.I == 0 && c.R == cell
 		})
 	}
 	if len(calc.C) == 0 {
@@ -60,26 +69,14 @@ func (f *File) deleteCalcChain(index int, cell string) error {
 		}
 		content.mu.Lock()
 		defer content.mu.Unlock()
-		for k, v := range content.Overrides {
-			if v.PartName == "/xl/calcChain.xml" {
-				content.Overrides = append(content.Overrides[:k], content.Overrides[k+1:]...)
-			}
+		content.Overrides = slices.DeleteFunc(content.Overrides, func(v xlsxOverride) bool { return v.PartName == "/xl/calcChain.xml" })
+		if rels, _ := f.relsReader(f.getWorkbookRelsPath()); rels != nil {
+			rels.mu.Lock()
+			defer rels.mu.Unlock()
+			rels.Relationships = slices.DeleteFunc(rels.Relationships, func(r xlsxRelationship) bool { return strings.HasSuffix(r.Target, "calcChain.xml") })
 		}
 	}
 	return err
-}
-
-type xlsxCalcChainCollection []xlsxCalcChainC
-
-// Filter provides a function to filter calculation chain.
-func (c xlsxCalcChainCollection) Filter(fn func(v xlsxCalcChainC) bool) []xlsxCalcChainC {
-	var results []xlsxCalcChainC
-	for _, v := range c {
-		if fn(v) {
-			results = append(results, v)
-		}
-	}
-	return results
 }
 
 // volatileDepsReader provides a function to get the pointer to the structure

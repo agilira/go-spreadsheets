@@ -143,10 +143,7 @@ func TestFormulaChain(t *testing.T) {
 	for r := 2; r <= last; r++ {
 		assert.NoError(t, f.SetCellFormula("Sheet1", fmt.Sprintf("A%d", r), fmt.Sprintf("A%d+1", r-1)))
 	}
-	got, err := f.CalcCellValue("Sheet1", fmt.Sprintf("A%d", last))
-	assert.Equal(t, formulaErrorNUM, got)
-	assert.Error(t, err)
-	for _, r := range []int{last / 3, 2 * last / 3, last} {
+	for _, r := range []int{last, last / 3, 2 * last / 3} { // the longest first, with nothing known
 		got, err := f.CalcCellValue("Sheet1", fmt.Sprintf("A%d", r))
 		assert.NoError(t, err)
 		assert.Equal(t, fmt.Sprint(r), got)
@@ -289,15 +286,21 @@ func TestFormulaEndless(t *testing.T) {
 	name("nn_60", "1")
 	assert.Equal(t, "1099511627776", calcOf(t, f, "nn_20"))
 	assert.NoError(t, f.SetCellValue("Sheet1", "A1", 1))
-	for r := 2; r <= 9900; r++ {
+	for r := 2; r <= 3000; r++ {
 		assert.NoError(t, f.SetCellFormula("Sheet1", fmt.Sprintf("A%d", r), strings.Repeat("ABS(", 60)+fmt.Sprintf("A%d", r-1)+strings.Repeat(")", 60)))
 	}
-	assert.Equal(t, "#NUM!", calcOf(t, f, "A9900"))
+	limit := maxCalcTime
+	defer func() { maxCalcTime = limit }()
+	maxCalcTime = time.Minute                   // the race detector makes it many times slower
+	assert.Equal(t, "1", calcOf(t, f, "A3000")) // some 180000 one in the other, by parts
+	maxCalcTime = limit
+	defer func(was int) { maxLiveCells = was }(maxLiveCells)
+	maxLiveCells = 1 << 20
 	begun := time.Now()
 	for _, formula := range []string{
 		`COMBIN(1E15,5E14)`, `FACT(1E300)`, `PERMUT(1E15,1E14)`, `BESSELK(1,1E12)`, `BINOM.INV(1E12,0.5,0.5)`, `GCD(1E300,3)`, `CUMIPMT(0.1,1E12,1,1,1E12,0)`, `REPT("x",1E12)`,
 		`MUNIT(30000)`, `MUNIT(1E10)`, `MDETERM(MUNIT(200))`, `SUM(MINVERSE(MUNIT(200)))`, `REPT(REPT("x",32767),32767)`,
-		`SUMPRODUCT(` + strings.TrimSuffix(strings.Repeat("ROW(A1:A1000000)*1,", 21), ",") + `)`,
+		`SUMPRODUCT(` + strings.TrimSuffix(strings.Repeat("ROW(A1:A250000)*1,", 21), ",") + `)`,
 	} {
 		_ = calcOf(t, f, formula)
 	}

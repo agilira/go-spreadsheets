@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/md5" // #nosec G501 -- the format of old files asks for it
 	"crypto/rand"
 	"crypto/sha1" // #nosec G505 -- the format of old files asks for it
@@ -327,10 +328,7 @@ func standardConvertPasswdToKey(header StandardEncryptionHeader, verifier Standa
 		return nil, err
 	}
 	key := hashing("sha1", verifier.Salt, passwordBuffer)
-	for i := 0; i < iterCount; i++ {
-		iterator := createUInt32LEBuffer(i, 4)
-		key = hashing("sha1", iterator, key)
-	}
+	key = spinHash("sha1", key, iterCount, false)
 	var block int
 	hFinal := hashing("sha1", key, createUInt32LEBuffer(block, 4))
 	cbRequiredKeyLength := int(header.KeySize) / 8
@@ -362,22 +360,15 @@ func standardXORBytes(a, b []byte) []byte {
 // encrypt provides a function to encrypt given value with AES cryptographic
 // algorithm.
 func (e *encryption) encrypt(input []byte) []byte {
-	inputBytes := len(input)
-	if pad := inputBytes % e.BlockSize; pad != 0 {
-		inputBytes += e.BlockSize - pad
+	size := (len(input) + e.BlockSize - 1) / e.BlockSize * e.BlockSize
+	output := make([]byte, size)
+	copy(output, input)
+	c, err := aes.NewCipher(e.EncryptedKeyValue)
+	if err != nil {
+		return nil
 	}
-	var output, chunk []byte
-	encryptedChunk := make([]byte, e.BlockSize)
-	for i := 0; i < inputBytes; i += e.BlockSize {
-		if i+e.BlockSize <= len(input) {
-			chunk = input[i : i+e.BlockSize]
-		} else {
-			chunk = input[i:]
-		}
-		chunk = append(chunk, make([]byte, e.BlockSize-len(chunk))...)
-		c, _ := aes.NewCipher(e.EncryptedKeyValue)
-		c.Encrypt(encryptedChunk, chunk)
-		output = append(output, encryptedChunk...)
+	for i := 0; i < size; i += e.BlockSize {
+		c.Encrypt(output[i:i+e.BlockSize], output[i:i+e.BlockSize])
 	}
 	return output
 }
@@ -453,8 +444,86 @@ func agileDecrypt(encryptionInfoBuf, encryptedPackageBuf []byte, opts *Options) 
 	if err != nil {
 		return nil, err
 	}
+	if whole, err := encryptionInfo.isWhole(packageKey, encryptedPackageBuf); err != nil {
+		return nil, err
+	} else if !whole && encryptionInfo.isPassword(opts.Password) { // else the password is wrong, as is said later
+		return nil, ErrWorkbookTampered
+	}
 	// Use the package key to decrypt the package.
 	return decryptPackage(packageKey, encryptedPackageBuf, encryptionInfo)
+}
+
+// The keys of the blocks that say whether a file is as it was written.
+var (
+	blockHmacKey       = []byte{0x5f, 0xb2, 0xad, 0x01, 0x0c, 0xb9, 0xe1, 0xf6}
+	blockHmacValue     = []byte{0xa0, 0x67, 0x7f, 0x02, 0xb2, 0x2c, 0x84, 0x33}
+	blockVerifierInput = []byte{0xfe, 0xa7, 0xd2, 0x76, 0x3b, 0x4b, 0x9e, 0x79}
+	blockVerifierValue = []byte{0xd7, 0xaa, 0x0f, 0x6d, 0x30, 0x61, 0x34, 0x4e}
+)
+
+// isWhole says whether the package is the one that was encrypted, by the
+// sign that was put with it; a file with no sign says nothing.
+func (e Encryption) isWhole(packageKey, encrypted []byte) (bool, error) {
+	if e.DataIntegrity.EncryptedHmacKey == "" || e.DataIntegrity.EncryptedHmacValue == "" {
+		return true, nil
+	}
+	newHash, ok := hashMakers[strings.ToLower(e.KeyData.HashAlgorithm)]
+	if !ok {
+		return false, ErrUnsupportedHashAlgorithm
+	}
+	read := func(value string, block []byte) ([]byte, error) {
+		iv, err := createIV(block, e)
+		if err != nil {
+			return nil, err
+		}
+		input, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return nil, err
+		}
+		out, err := decrypt(packageKey, iv, input)
+		if err != nil {
+			return nil, err
+		}
+		return out[:min(len(out), newHash().Size())], nil
+	}
+	key, err := read(e.DataIntegrity.EncryptedHmacKey, blockHmacKey)
+	if err != nil {
+		return false, err
+	}
+	want, err := read(e.DataIntegrity.EncryptedHmacValue, blockHmacValue)
+	if err != nil {
+		return false, err
+	}
+	sign := hmac.New(newHash, key)
+	_, _ = sign.Write(encrypted)
+	return hmac.Equal(want, sign.Sum(nil)), nil
+}
+
+// isPassword says whether the password is the one of the file.
+func (e Encryption) isPassword(password string) bool {
+	its := e.KeyEncryptors.KeyEncryptor[0].EncryptedKey
+	salt, err := base64.StdEncoding.DecodeString(its.SaltValue)
+	if err != nil {
+		return false
+	}
+	read := func(value string, block []byte) []byte {
+		key, err := convertPasswdToKey(password, block, e)
+		if err != nil {
+			return nil
+		}
+		input, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return nil
+		}
+		out, err := decrypt(key, salt, input)
+		if err != nil {
+			return nil
+		}
+		return out
+	}
+	input, value := read(its.EncryptedVerifierHashInput, blockVerifierInput), read(its.EncryptedVerifierHashValue, blockVerifierValue)
+	sum := hashing(e.KeyData.HashAlgorithm, input[:min(len(input), max(its.SaltSize, 0))])
+	return len(sum) > 0 && len(value) >= len(sum) && bytes.Equal(value[:len(sum)], sum)
 }
 
 // convertPasswdToKey convert the password into an encryption key.
@@ -489,10 +558,7 @@ func convertPasswdToKey(passwd string, blockKey []byte, encryption Encryption) (
 		return nil, ErrUnsupportedHashAlgorithm
 	}
 	// Now regenerate until spin count.
-	for i := 0; i < spinCount; i++ {
-		iterator := createUInt32LEBuffer(i, 4)
-		key = hashing(encryption.KeyData.HashAlgorithm, iterator, key)
-	}
+	key = spinHash(encryption.KeyData.HashAlgorithm, key, spinCount, false)
 	// Now generate the final hash.
 	key = hashing(encryption.KeyData.HashAlgorithm, key, blockKey)
 	// Truncate or pad as needed to get to length of keyBits.
@@ -505,25 +571,50 @@ func convertPasswdToKey(passwd string, blockKey []byte, encryption Encryption) (
 	return
 }
 
+// hashMakers are the hashes a file may ask for.
+var hashMakers = map[string]func() hash.Hash{
+	"md4":        md4.New,       // #nosec G406 -- the format of old files asks for it
+	"md5":        md5.New,       // #nosec G401 -- the format of old files asks for it
+	"ripemd-160": ripemd160.New, // #nosec G406 -- the format of old files asks for it
+	"sha1":       sha1.New,      // #nosec G401 -- the format of old files asks for it
+	"sha256":     sha256.New,
+	"sha384":     sha512.New384,
+	"sha512":     sha512.New,
+}
+
 // hashing data by specified hash algorithm.
 func hashing(hashAlgorithm string, buffer ...[]byte) (key []byte) {
-	hashMap := map[string]hash.Hash{
-		"md4":        md4.New(),       // #nosec G406 -- the format of old files asks for it
-		"md5":        md5.New(),       // #nosec G401 -- the format of old files asks for it
-		"ripemd-160": ripemd160.New(), // #nosec G406 -- the format of old files asks for it
-		"sha1":       sha1.New(),      // #nosec G401 -- the format of old files asks for it
-		"sha256":     sha256.New(),
-		"sha384":     sha512.New384(),
-		"sha512":     sha512.New(),
-	}
-	handler, ok := hashMap[strings.ToLower(hashAlgorithm)]
+	newHash, ok := hashMakers[strings.ToLower(hashAlgorithm)]
 	if !ok {
 		return key
 	}
+	handler := newHash()
 	for _, buf := range buffer {
 		_, _ = handler.Write(buf)
 	}
-	key = handler.Sum(nil)
+	return handler.Sum(nil)
+}
+
+// spinHash makes the hash of a password again, so many times, each with its
+// number before it or after it.
+func spinHash(hashAlgorithm string, key []byte, times int, after bool) []byte {
+	newHash, ok := hashMakers[strings.ToLower(hashAlgorithm)]
+	if !ok {
+		return nil
+	}
+	handler, number := newHash(), make([]byte, 4)
+	for i := 0; i < times; i++ {
+		binary.LittleEndian.PutUint32(number, uint32(i)) // #nosec G115 -- within the bounds of the format
+		handler.Reset()
+		if after {
+			_, _ = handler.Write(key)
+			_, _ = handler.Write(number)
+		} else {
+			_, _ = handler.Write(number)
+			_, _ = handler.Write(key)
+		}
+		key = handler.Sum(key[:0])
+	}
 	return key
 }
 
@@ -672,10 +763,7 @@ func genISOPasswdHash(passwd, hashAlgorithm, salt string, spinCount int) (hashVa
 	// Generate the initial hash.
 	key := hashing(algorithmName, b.Bytes())
 	// Now regenerate until spin count.
-	for i := 0; i < spinCount; i++ {
-		iterator := createUInt32LEBuffer(i, 4)
-		key = hashing(algorithmName, key, iterator)
-	}
+	key = spinHash(algorithmName, key, spinCount, true)
 	hashValue, saltValue = base64.StdEncoding.EncodeToString(key), base64.StdEncoding.EncodeToString(s)
 	return
 }

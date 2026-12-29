@@ -44,6 +44,7 @@ type xlsxTable struct {
 	TotalsRowCellStyle   string              `xml:"totalsRowCellStyle,attr,omitempty"`
 	ConnectionID         int                 `xml:"connectionId,attr,omitempty"`
 	AutoFilter           *xlsxAutoFilter     `xml:"autoFilter"`
+	SortState            *xlsxSortState      `xml:"sortState"`
 	TableColumns         *xlsxTableColumns   `xml:"tableColumns"`
 	TableStyleInfo       *xlsxTableStyleInfo `xml:"tableStyleInfo"`
 }
@@ -55,6 +56,7 @@ type xlsxAutoFilter struct {
 	XMLName      xml.Name            `xml:"autoFilter"`
 	Ref          string              `xml:"ref,attr"`
 	FilterColumn []*xlsxFilterColumn `xml:"filterColumn"`
+	SortState    *xlsxSortState      `xml:"sortState"`
 }
 
 // xlsxFilterColumn directly maps the filterColumn element. The filterColumn
@@ -189,6 +191,15 @@ type xlsxTableColumn struct {
 	HeaderRowCellStyle string `xml:"headerRowCellStyle,attr,omitempty"`
 	DataCellStyle      string `xml:"dataCellStyle,attr,omitempty"`
 	TotalsRowCellStyle string `xml:"totalsRowCellStyle,attr,omitempty"`
+
+	CalculatedColumnFormula *xlsxTableFormula `xml:"calculatedColumnFormula"`
+	TotalsRowFormula        *xlsxTableFormula `xml:"totalsRowFormula"`
+}
+
+// xlsxTableFormula is the formula of a table's column, or of its total.
+type xlsxTableFormula struct {
+	Array   bool   `xml:"array,attr,omitempty"`
+	Content string `xml:",chardata"`
 }
 
 // xlsxTableStyleInfo directly maps the tableStyleInfo element. This element
@@ -244,6 +255,9 @@ type Table struct {
 	ShowHeaderRow     *bool
 	ShowLastColumn    bool
 	ShowRowStripes    *bool
+	// TotalsRowCount is how many of the last rows of Range are totals, as
+	// GetTables reads it; AddTable makes none.
+	TotalsRowCount int
 }
 
 // AutoFilterOptions directly maps the auto filter settings.

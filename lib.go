@@ -365,6 +365,9 @@ func ColumnNumberToName(num int) (string, error) {
 //	spreadsheets.CellNameToCoordinates("A1") // returns 1, 1, nil
 //	spreadsheets.CellNameToCoordinates("Z3") // returns 26, 3, nil
 func CellNameToCoordinates(cell string) (int, int, error) {
+	if col, row, ok := plainCell(cell); ok {
+		return col, row, nil
+	}
 	colName, row, err := SplitCellName(cell)
 	if err != nil {
 		return -1, -1, newCellNameToCoordinatesError(cell, err)
@@ -374,6 +377,25 @@ func CellNameToCoordinates(cell string) (int, int, error) {
 	}
 	col, err := ColumnNameToNumber(colName)
 	return col, row, err
+}
+
+// plainCell reads a cell's name as files have it, in capitals: AB12. It is
+// asked for each cell many times.
+func plainCell(cell string) (col, row int, ok bool) {
+	i := 0
+	for ; i < len(cell) && i < 3 && 'A' <= cell[i] && cell[i] <= 'Z'; i++ {
+		col = col*26 + int(cell[i]-'A') + 1
+	}
+	if i == 0 || i == len(cell) || len(cell) > i+7 || cell[i] == '0' {
+		return 0, 0, false
+	}
+	for ; i < len(cell); i++ {
+		if cell[i] < '0' || '9' < cell[i] {
+			return 0, 0, false
+		}
+		row = row*10 + int(cell[i]-'0')
+	}
+	return col, row, col <= MaxColumns && row <= TotalRows
 }
 
 // CoordinatesToCellName converts [X, Y] coordinates to alpha-numeric cell
@@ -949,6 +971,9 @@ func bstrUnmarshal(s string) (result string) {
 // bstrMarshal encode the escaped string literal which not permitted in an XML
 // 1.0 document.
 func bstrMarshal(s string) (result string) {
+	if !strings.Contains(s, "_x") {
+		return s
+	}
 	matches, l, cursor := bstrExp.FindAllStringSubmatchIndex(s, -1), len(s), 0
 	for _, match := range matches {
 		result += s[cursor:match[0]]

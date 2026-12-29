@@ -12,8 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/xuri/efp"
 )
 
 var (
@@ -98,10 +96,7 @@ func (ws *xlsxWorksheet) forgetArrays() {
 // unshare gives each cell of the shared formulas that of says its own.
 func (ws *xlsxWorksheet) unshare(of func(si int, formula string) bool) error {
 	type shared struct {
-		parser   efp.Parser
-		tokens   []efp.Token
-		places   []int
-		texts    []string
+		formula  string
 		col, row int
 	}
 	first := map[int]*shared{}
@@ -122,16 +117,10 @@ func (ws *xlsxWorksheet) unshare(of func(si int, formula string) bool) error {
 		if c.F.Ref == "" || first[*c.F.Si] != nil || !of(*c.F.Si, c.F.Content) {
 			return nil
 		}
-		s := &shared{parser: efp.ExcelParser()}
+		s := &shared{formula: c.F.Content}
 		var err error
 		if s.col, s.row, err = CellNameToCoordinates(c.R); err != nil {
 			return err
-		}
-		s.tokens = s.parser.Parse(c.F.Content)
-		for i, token := range s.tokens {
-			if token.TType == efp.TokenTypeOperand && token.TSubType == efp.TokenSubTypeRange {
-				s.places, s.texts = append(s.places, i), append(s.texts, token.TValue)
-			}
 		}
 		first[*c.F.Si], from = s, append(from, c)
 		return nil
@@ -148,10 +137,7 @@ func (ws *xlsxWorksheet) unshare(of func(si int, formula string) bool) error {
 		if err != nil {
 			return err
 		}
-		for i, place := range s.places {
-			s.tokens[place].TValue = shiftCell(s.texts[i], col-s.col, row-s.row)
-		}
-		formula := s.parser.Render()
+		formula := shiftFormula(s.formula, col-s.col, row-s.row)
 		if size += len(formula); size > maxCalcText {
 			return errSharedParts
 		}
@@ -321,14 +307,7 @@ func (r *xlsxRow) copyFormulas(by int) error {
 				return err
 			}
 		}
-		parser := efp.ExcelParser()
-		tokens := parser.Parse(formula.Content)
-		for j, token := range tokens {
-			if token.TType == efp.TokenTypeOperand && token.TSubType == efp.TokenSubTypeRange {
-				tokens[j].TValue = shiftCell(token.TValue, 0, by)
-			}
-		}
-		c.F.Content = parser.Render()
+		c.F.Content = shiftFormula(formula.Content, 0, by)
 	}
 	return nil
 }

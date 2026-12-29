@@ -12,14 +12,10 @@
 package spreadsheets
 
 import (
-	"bytes"
 	"encoding/xml"
-	"io"
+	"errors"
 	"strconv"
 	"strings"
-	"unicode"
-
-	"github.com/xuri/efp"
 )
 
 type adjustDirection bool
@@ -30,7 +26,7 @@ const (
 )
 
 // adjustHelperFunc defines functions to adjust helper.
-var adjustHelperFunc = [11]func(*File, *xlsxWorksheet, string, adjustDirection, int, int, int) error{
+var adjustHelperFunc = [12]func(*File, *xlsxWorksheet, string, adjustDirection, int, int, int) error{
 	func(f *File, ws *xlsxWorksheet, sheet string, dir adjustDirection, num, offset, sheetID int) error {
 		return f.adjustConditionalFormats(ws, sheet, dir, num, offset, sheetID)
 	},
@@ -59,10 +55,13 @@ var adjustHelperFunc = [11]func(*File, *xlsxWorksheet, string, adjustDirection, 
 		return f.adjustVolatileDeps(ws, sheet, dir, num, offset, sheetID)
 	},
 	func(f *File, ws *xlsxWorksheet, sheet string, dir adjustDirection, num, offset, sheetID int) error {
-		return f.adjustCharts(sheet, dir, num, offset)
+		return f.adjustParts(sheet, dir, num, offset)
 	},
 	func(f *File, ws *xlsxWorksheet, sheet string, dir adjustDirection, num, offset, sheetID int) error {
 		return f.adjustComments(ws, sheet, dir, num, offset)
+	},
+	func(f *File, ws *xlsxWorksheet, sheet string, dir adjustDirection, num, offset, sheetID int) error {
+		return f.adjustPlaces(ws, dir, num, offset)
 	},
 }
 
@@ -74,8 +73,6 @@ var adjustHelperFunc = [11]func(*File, *xlsxWorksheet, string, adjustDirection, 
 // column: Index number of the column we're inserting/deleting before
 // row: Index number of the row we're inserting/deleting before
 // offset: Number of rows/column to insert/delete negative values indicate deletion
-//
-// TODO: adjustPageBreaks, adjustProtectedCells
 func (f *File) adjustHelper(sheet string, dir adjustDirection, num, offset int) error {
 	ws, err := f.workSheetReader(sheet)
 	if err != nil {
@@ -86,6 +83,7 @@ func (f *File) adjustHelper(sheet string, dir adjustDirection, num, offset int) 
 			return err
 		}
 	}
+	ws.textsLost = ws.textsLost || offset < 0
 	f.clearCalcCache()
 	sheetID := f.getSheetID(sheet)
 	if dir == rows {
@@ -258,7 +256,7 @@ func (f *File) adjustCellRef(cellRef string, dir adjustDirection, num, offset in
 			coordinates[3] = min(coordinates[3]+offset, maxVal)
 			return coordinates
 		}
-		if coordinates[idx1] >= num {
+		if startMoves(coordinates[idx1], num, offset) {
 			coordinates[idx1] += offset
 		}
 		if coordinates[idx2] >= num {
@@ -269,7 +267,8 @@ func (f *File) adjustCellRef(cellRef string, dir adjustDirection, num, offset in
 		return coordinates
 	}
 	for _, ref := range strings.Split(cellRef, " ") {
-		if !strings.Contains(ref, ":") {
+		alone := !strings.Contains(ref, ":")
+		if alone {
 			ref += ":" + ref
 		}
 		coordinates, err := rangeRefToCoordinates(ref)
@@ -290,9 +289,18 @@ func (f *File) adjustCellRef(cellRef string, dir adjustDirection, num, offset in
 		if ref, err = coordinatesToRangeRef(coordinates); err != nil {
 			return "", err
 		}
+		if alone {
+			ref, _, _ = strings.Cut(ref, ":")
+		}
 		SQRef = append(SQRef, ref)
 	}
 	return strings.Join(SQRef, " "), nil
+}
+
+// startMoves says whether what begins at a row or a column begins elsewhere
+// after: when the first one is taken out, the next takes its place.
+func startMoves(start, num, offset int) bool {
+	return start > num || start == num && offset > 0
 }
 
 // adjustFormula provides a function to adjust formula reference and shared
@@ -345,121 +353,34 @@ func (f *File) adjustFormula(sheet, sheetN string, cell *xlsxC, dir adjustDirect
 // escapeSheetName enclose sheet name in single quotation marks if the giving
 // worksheet name includes spaces or non-alphabetical characters.
 func escapeSheetName(name string) string {
-	if strings.IndexFunc(name, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
-	}) != -1 {
+	if name != "" && (!plainSheet.MatchString(name) || cellLike.MatchString(name)) {
 		return "'" + strings.ReplaceAll(name, "'", "''") + "'"
 	}
 	return name
 }
 
-// adjustFormulaOperand adjust range operand tokens for the formula.
-func (f *File) adjustFormulaOperand(sheet, sheetN string, keepRelative bool, token efp.Token, dir adjustDirection, num int, offset int) (string, error) {
-	sheetName, cell, operand := "", token.TValue, ""
-	if tokens := strings.Split(token.TValue, "!"); len(tokens) == 2 { // have a worksheet
-		sheetName, cell = tokens[0], tokens[1]
-		operand = escapeSheetName(sheetName) + "!"
-	}
-	if sheetName == "" {
-		sheetName = sheetN
-	}
-	if sheet != sheetName {
-		return operand + cell, nil
-	}
-	cell, err := adjustReference(cell, keepRelative, dir, num, offset, f.growth)
-	if err == nil && cell == formulaErrorREF {
-		return cell, nil
-	}
-	return operand + cell, err
-}
-
-// isExternalSheetReference returns true for workbook-qualified sheet references
-// such as [Book1.xlsx]Sheet1!A1.
-func isExternalSheetReference(ref string) bool {
-	idx := strings.Index(ref, "!")
-	if idx == -1 {
-		return false
-	}
-	open, close := strings.Index(ref, "["), strings.Index(ref, "]")
-	return open != -1 && close > open && close < idx
-}
-
 // adjustFormulaRef returns adjusted formula by giving adjusting direction and
-// the base number of column or row, and offset.
+// the base number of column or row, and offset. A cell pushed past the last
+// row or column is #REF!, as in Excel.
 func (f *File) adjustFormulaRef(sheet, sheetN, formula string, keepRelative bool, dir adjustDirection, num, offset int) (string, error) {
 	if dir == rows && largestNumber(formula) < num && (f.growth == nil || largestNumber(formula) < num-1) { // nothing in it moves
 		return formula, nil
 	}
-	var (
-		val string
-		ps  = efp.ExcelParser()
-	)
-	for _, token := range ps.Parse(formula) {
-		if token.TType == efp.TokenTypeUnknown {
-			val = formula
-			break
-		}
-		if token.TType == efp.TokenTypeOperand && token.TSubType == efp.TokenSubTypeRange {
-			if f.isDefinedName(sheet, token.TValue) {
-				val += token.TValue
-				continue
+	return rewriteReferences(formula, func(of, cells string) (string, error) {
+		if of == "" {
+			if of = sheetN; f.isDefinedName(sheet, cells) {
+				return cells, nil
 			}
-			if strings.ContainsAny(token.TValue, "[]") && !isExternalSheetReference(token.TValue) {
-				val += token.TValue
-				continue
-			}
-			operand, err := f.adjustFormulaOperand(sheet, sheetN, keepRelative, token, dir, num, offset)
-			if err != nil {
-				return val, err
-			}
-			val += operand
-			continue
 		}
-		if paren := transformParenthesesToken(token); paren != "" {
-			val += transformParenthesesToken(token)
-			continue
+		if !strings.EqualFold(of, sheet) {
+			return cells, nil
 		}
-		if token.TType == efp.TokenTypeOperand && token.TSubType == efp.TokenSubTypeText {
-			val += string(efp.QuoteDouble) + strings.ReplaceAll(token.TValue, "\"", "\"\"") + string(efp.QuoteDouble)
-			continue
+		now, err := adjustReference(cells, keepRelative, dir, num, offset, f.growth)
+		if errors.Is(err, ErrMaxRows) || errors.Is(err, ErrColumnNumber) {
+			return formulaErrorREF, nil
 		}
-		val += token.TValue
-	}
-	return val, nil
-}
-
-// transformParenthesesToken returns formula part with parentheses by given
-// token.
-func transformParenthesesToken(token efp.Token) string {
-	if isFunctionStartToken(token) || isBeginParenthesesToken(token) {
-		return token.TValue + string(efp.ParenOpen)
-	}
-	if isFunctionStopToken(token) || isEndParenthesesToken(token) {
-		return token.TValue + string(efp.ParenClose)
-	}
-	return ""
-}
-
-// adjustRangeSheetName returns replaced range reference by given source and
-// target sheet name.
-func adjustRangeSheetName(rng, source, target string) string {
-	source = escapeSheetName(source)
-	cellRefs := strings.Split(rng, ",")
-	for i, cellRef := range cellRefs {
-		rangeRefs := strings.Split(cellRef, ":")
-		for j, rangeRef := range rangeRefs {
-			parts := strings.Split(rangeRef, "!")
-			for k, part := range parts {
-				if strings.TrimPrefix(strings.TrimSuffix(part, "'"), "'") == source {
-					part = escapeSheetName(target)
-				}
-				parts[k] = part
-			}
-			rangeRefs[j] = strings.Join(parts, "!")
-		}
-		cellRefs[i] = strings.Join(rangeRefs, ":")
-	}
-	return strings.Join(cellRefs, ",")
+		return now, err
+	})
 }
 
 // adjustHyperlinks provides a function to update hyperlinks when inserting or
@@ -470,30 +391,21 @@ func (f *File) adjustHyperlinks(ws *xlsxWorksheet, sheet string, dir adjustDirec
 		return
 	}
 
-	// order is important
-	if offset < 0 {
-		for i := len(ws.Hyperlinks.Hyperlink) - 1; i >= 0; i-- {
-			linkData := ws.Hyperlinks.Hyperlink[i]
-			colNum, rowNum, _ := CellNameToCoordinates(linkData.Ref)
-
-			if (dir == rows && num == rowNum) || (dir == columns && num == colNum) {
-				f.deleteSheetRelationships(sheet, linkData.RID)
-				if len(ws.Hyperlinks.Hyperlink) > 1 {
-					ws.Hyperlinks.Hyperlink = append(ws.Hyperlinks.Hyperlink[:i],
-						ws.Hyperlinks.Hyperlink[i+1:]...)
-				} else {
-					ws.Hyperlinks = nil
-				}
-			}
+	var gone []string
+	ws.Hyperlinks.keep(func(link *xlsxHyperlink) bool {
+		now, err := f.adjustCellRef(link.Ref, dir, num, offset)
+		if err != nil {
+			return true // not of cells: as it was
 		}
+		if link.Ref = now; now == "" {
+			gone = append(gone, link.RID)
+		}
+		return now != ""
+	})
+	if len(ws.Hyperlinks.Hyperlink) == 0 {
+		ws.Hyperlinks = nil
 	}
-	if ws.Hyperlinks == nil {
-		return
-	}
-	for i := range ws.Hyperlinks.Hyperlink {
-		link := &ws.Hyperlinks.Hyperlink[i] // get reference
-		link.Ref, _ = f.adjustFormulaRef(sheet, sheet, link.Ref, false, dir, num, offset)
-	}
+	f.dropLinkTargets(ws, sheet, gone)
 }
 
 // adjustTable provides a function to update the table when inserting or
@@ -502,17 +414,14 @@ func (f *File) adjustTable(ws *xlsxWorksheet, sheet string, dir adjustDirection,
 	if ws.TableParts == nil || len(ws.TableParts.TableParts) == 0 {
 		return nil
 	}
-	for idx := 0; idx < len(ws.TableParts.TableParts); idx++ {
-		tbl := ws.TableParts.TableParts[idx]
-		target := f.getSheetRelationshipsTargetByID(sheet, tbl.RID)
-		tableXML := strings.TrimPrefix(strings.ReplaceAll(target, "..", "xl"), "/")
+	for idx := 0; ws.TableParts != nil && idx < len(ws.TableParts.TableParts); idx++ {
+		tableXML := f.tablePath(sheet, ws.TableParts.TableParts[idx].RID)
 		content, ok := f.Pkg.Load(tableXML)
 		if !ok {
 			continue
 		}
-		t := xlsxTable{}
-		if err := f.xmlNewDecoder(bytes.NewReader(namespaceStrictToTransitional(content.([]byte)))).
-			Decode(&t); err != nil && err != io.EOF {
+		t, err := f.decodeTable(content.([]byte))
+		if err != nil {
 			return err
 		}
 		coordinates, err := rangeRefToCoordinates(t.Ref)
@@ -520,31 +429,57 @@ func (f *File) adjustTable(ws *xlsxWorksheet, sheet string, dir adjustDirection,
 			return err
 		}
 		// Remove the table when deleting the header row of the table
-		if dir == rows && num == coordinates[0] && offset == -1 {
-			ws.TableParts.TableParts = append(ws.TableParts.TableParts[:idx], ws.TableParts.TableParts[idx+1:]...)
-			ws.TableParts.Count = len(ws.TableParts.TableParts)
+		if dir == rows && num == coordinates[1] && offset == -1 && t.heads() > 0 {
+			f.dropTable(ws, sheet, idx)
 			idx--
 			continue
 		}
+		last := coordinates[3]
+		if t.SortState = f.adjustSort(t.SortState, dir, num, offset); t.AutoFilter != nil {
+			t.AutoFilter.SortState = f.adjustSort(t.AutoFilter.SortState, dir, num, offset)
+		}
+		t.AutoFilter.moveColumns(dir, coordinates[0], num, offset)
+		t.moveColumns(dir, coordinates[0], coordinates[2], num, offset)
 		coordinates = f.adjustAutoFilterHelper(dir, coordinates, num, offset)
-		x1, y1, x2, y2 := coordinates[0], coordinates[1], coordinates[2], coordinates[3]
-		if y2-y1 < 1 || x2-x1 < 0 {
-			ws.TableParts.TableParts = append(ws.TableParts.TableParts[:idx], ws.TableParts.TableParts[idx+1:]...)
-			ws.TableParts.Count = len(ws.TableParts.TableParts)
+		if dir == rows && t.TotalsRowCount > 0 {
+			switch {
+			case num > last: // below the totals: not one more row of the table
+				coordinates[3] = last
+			case offset < 0 && num > last-t.TotalsRowCount:
+				t.TotalsRowCount--
+			}
+		}
+		x1, y1, x2, y2 := coordinates[0], coordinates[1], min(coordinates[2], MaxColumns), min(coordinates[3], TotalRows)
+		if y2-y1+1 < 1+t.heads()+t.TotalsRowCount || x2 < x1 { // no row, or no column, is left
+			f.dropTable(ws, sheet, idx)
 			idx--
 			continue
 		}
 		t.Ref, _ = coordinatesToRangeRef([]int{x1, y1, x2, y2})
-		if t.AutoFilter != nil {
-			t.AutoFilter.Ref = t.Ref
+		t.filterAll([]int{x1, y1, x2, y2})
+		renamed, err := f.setTableColumns(sheet, t.heads() > 0, x1, y1, x2, &t)
+		if err != nil {
+			return err
 		}
-		_ = f.setTableColumns(sheet, true, x1, y1, x2, &t)
 		// Currently doesn't support query table
-		t.TableType, t.TotalsRowCount, t.ConnectionID = "", 0, 0
+		t.TableType, t.ConnectionID = "", 0
+		for _, column := range t.TableColumns.TableColumn {
+			column.QueryTableFieldID = 0
+		}
 		table, _ := xml.Marshal(t)
 		f.saveFileList(tableXML, table)
+		if err = f.renameColumns(t.Name, renamed); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// filterAll puts the table's filter on all of it but the totals.
+func (t *xlsxTable) filterAll(at []int) {
+	if t.AutoFilter != nil {
+		t.AutoFilter.Ref, _ = coordinatesToRangeRef([]int{at[0], at[1], at[2], at[3] - t.TotalsRowCount})
+	}
 }
 
 // adjustAutoFilter provides a function to update the auto filter when
@@ -571,6 +506,8 @@ func (f *File) adjustAutoFilter(ws *xlsxWorksheet, sheet string, dir adjustDirec
 		return err
 	}
 
+	ws.AutoFilter.SortState = f.adjustSort(ws.AutoFilter.SortState, dir, num, offset)
+	ws.AutoFilter.moveColumns(dir, x1, num, offset)
 	coordinates = f.adjustAutoFilterHelper(dir, coordinates, num, offset)
 	x1, y1, x2, y2 = coordinates[0], coordinates[1], coordinates[2], coordinates[3]
 
@@ -585,7 +522,7 @@ func (f *File) adjustAutoFilterHelper(dir adjustDirection, coordinates []int, nu
 	if dir == rows {
 		// the first is the row of the heads
 		grows := f.growth != nil && f.growth.after && coordinates[1] < num-1 && coordinates[3] == num-1
-		if coordinates[1] >= num {
+		if startMoves(coordinates[1], num, offset) {
 			coordinates[1] += offset
 		}
 		if coordinates[3] >= num || grows {
@@ -593,13 +530,35 @@ func (f *File) adjustAutoFilterHelper(dir adjustDirection, coordinates []int, nu
 		}
 		return coordinates
 	}
-	if coordinates[0] >= num {
+	if startMoves(coordinates[0], num, offset) {
 		coordinates[0] += offset
 	}
 	if coordinates[2] >= num {
 		coordinates[2] += offset
 	}
 	return coordinates
+}
+
+// moveColumns moves what is asked of the columns of a filter, from the column
+// first on, with them; what is asked of one taken out goes.
+func (a *xlsxAutoFilter) moveColumns(dir adjustDirection, first, num, offset int) {
+	if a == nil || dir == rows {
+		return
+	}
+	kept := a.FilterColumn[:0]
+	for _, column := range a.FilterColumn {
+		at, ok := movedPlace(first+column.ColID, num, offset)
+		if !ok {
+			continue
+		}
+		start := first
+		if startMoves(first, num, offset) {
+			start += offset
+		}
+		column.ColID = at - start
+		kept = append(kept, column)
+	}
+	a.FilterColumn = kept
 }
 
 // adjustMergeCells provides a function to update merged cells when inserting
@@ -797,6 +756,9 @@ func (f *File) adjustVolatileDeps(ws *xlsxWorksheet, sheet string, dir adjustDir
 // adjustConditionalFormats updates the cell reference of the worksheet
 // conditional formatting when inserting or deleting rows or columns.
 func (f *File) adjustConditionalFormats(ws *xlsxWorksheet, sheet string, dir adjustDirection, num, offset, sheetID int) error {
+	if err := f.adjustExtRules(ws, dir, num, offset); err != nil {
+		return err
+	}
 	for i := 0; i < len(ws.ConditionalFormatting); i++ {
 		cf := ws.ConditionalFormatting[i]
 		if cf == nil {
@@ -812,7 +774,26 @@ func (f *File) adjustConditionalFormats(ws *xlsxWorksheet, sheet string, dir adj
 			i--
 			continue
 		}
+		for _, rule := range cf.CfRule {
+			for j := range rule.Formula {
+				rule.Formula[j] = rebaseRule(cf.SQRef, rule.Formula[j], dir, num, offset)
+			}
+		}
 		ws.ConditionalFormatting[i].SQRef = ref
+	}
+	for _, name := range f.GetSheetList() {
+		other, err := f.workSheetReader(name)
+		if err != nil {
+			if err.Error() == newNotWorksheetError(name).Error() {
+				continue
+			}
+			return err
+		}
+		if err = other.changeRules(name, func(at, formula string) (string, error) {
+			return f.adjustFormulaRef(sheet, at, formula, false, dir, num, offset)
+		}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -846,6 +827,11 @@ func (f *File) adjustDataValidations(ws *xlsxWorksheet, sheet string, dir adjust
 						worksheet.DataValidations.DataValidation[i+1:]...)
 					i--
 					continue
+				}
+				for _, x := range []*xlsxInnerXML{dv.Formula1, dv.Formula2} {
+					if x.isFormula() {
+						x.Content = formulaEscaper.Replace(rebaseRule(dv.Sqref, formulaUnescaper.Replace(x.Content), dir, num, offset))
+					}
 				}
 				worksheet.DataValidations.DataValidation[i].Sqref = ref
 			}

@@ -60,10 +60,13 @@ jobs:
     - name: Test over 4 GB
       run: SPREADSHEETS_BIG=1 go test -run '^TestZip64Big$' -count=1 -timeout 10m .
 
-    - name: Fuzz (formulas, and the opening of files)
+    - name: Fuzz (formulas, references, rows, and the opening of files)
       run: |
-        go test -run=xxx -fuzz='FuzzFormula$' -fuzztime=30s .
-        go test -run=xxx -fuzz='FuzzOpen$' -fuzztime=60s -parallel=4 .
+        go test -run=xxx -fuzz='FuzzFormula$' -fuzztime=30s -fuzzminimizetime=20x .
+        go test -run=xxx -fuzz='FuzzReferences$' -fuzztime=20s -fuzzminimizetime=20x .
+        go test -run=xxx -fuzz='FuzzReadRows$' -fuzztime=30s -fuzzminimizetime=20x .
+        go test -run=xxx -fuzz='FuzzCompareNumbers$' -fuzztime=10s -fuzzminimizetime=20x .
+        go test -run=xxx -fuzz='FuzzOpen$' -fuzztime=60s -fuzzminimizetime=20x -parallel=4 .
 
     - name: Test Coverage
       run: |

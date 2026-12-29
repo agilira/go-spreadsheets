@@ -306,3 +306,38 @@ func TestMaxSpinCount(t *testing.T) {
 	})
 	assert.Equal(t, ErrMaxSpinCount, err)
 }
+
+// A file changed after it was encrypted says so; before, its numbers were
+// read as they had become.
+func TestEncryptedFileChanged(t *testing.T) {
+	for _, name := range []string{"encryptSHA1.xlsx", "encryptSHA512.xlsx"} {
+		raw, err := os.ReadFile(filepath.Join("test", name))
+		assert.NoError(t, err)
+		doc, err := mscfb.New(bytes.NewReader(raw))
+		assert.NoError(t, err)
+		info, pack, err := extractPart(doc, int64(len(raw)))
+		assert.NoError(t, err)
+		if mechanism, _ := encryptionMechanism(info); mechanism != "agile" {
+			continue
+		}
+		open := func(password string, change int) error {
+			changed := bytes.Clone(pack)
+			if change >= 0 {
+				changed[change] ^= 1
+			}
+			_, err := agileDecrypt(info, changed, &Options{Password: password})
+			return err
+		}
+		assert.NoError(t, open("password", -1))
+		for _, at := range []int{0, 8, len(pack) / 2, len(pack) - 1} {
+			assert.Equal(t, ErrWorkbookTampered, open("password", at), name)
+		}
+		assert.NotEqual(t, ErrWorkbookTampered, open("wrong", 9), "that is a wrong password")
+
+		at := bytes.Index(raw, pack[1024:1024+256]) // and by its name
+		assert.Positive(t, at)
+		raw[at] ^= 1
+		_, err = OpenReader(bytes.NewReader(raw), Options{Password: "password"})
+		assert.Equal(t, ErrWorkbookTampered, err)
+	}
+}

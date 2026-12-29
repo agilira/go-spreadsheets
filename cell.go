@@ -22,8 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/xuri/efp"
 )
 
 // CellType is the type of cell value type.
@@ -487,13 +485,14 @@ func (f *File) setSharedString(val string) (int, error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	t := xlsxT{}
+	t.Val, t.Space = trimCellValue(val, false) // the text as the file has it
+	val = t.Val
 	if i, ok := f.sharedStringsMap[val]; ok {
 		return i, nil
 	}
 	sst.mu.Lock()
 	defer sst.mu.Unlock()
-	t := xlsxT{Val: val}
-	val, t.Space = trimCellValue(val, false)
 	sst.SI = append(sst.SI, xlsxSI{T: &t})
 	sst.Count = len(sst.SI)
 	sst.UniqueCount = sst.Count
@@ -548,7 +547,9 @@ func (c *xlsxC) setInlineStr(val string) {
 // setStr set cell data type and value which containing a formula string.
 func (c *xlsxC) setStr(val string) {
 	c.T, c.IS = "str", nil
-	c.V, c.XMLSpace = trimCellValue(val, false)
+	var space xml.Attr
+	c.V, space = trimCellValue(val, false)
+	c.XMLSpace = xlsxSpace(space.Value)
 }
 
 // getCellBool parse cell value which containing a boolean.
@@ -593,7 +594,7 @@ func (c *xlsxC) getCellDate(f *File, raw bool) (string, error) {
 		}
 		if timestamp, err := time.Parse(layout, strings.ReplaceAll(c.V, ",", ".")); err == nil {
 			excelTime, _ := timeToExcelTime(timestamp, false)
-			c.V = strconv.FormatFloat(excelTime, 'G', 15, 64)
+			c = &xlsxC{S: c.S, T: c.T, V: strconv.FormatFloat(excelTime, 'G', 15, 64)}
 		}
 	}
 	return f.formattedValue(c, raw, CellTypeDate)
@@ -627,7 +628,7 @@ func (c *xlsxC) getValueFrom(f *File, d *xlsxSST, raw bool) (string, error) {
 		}
 		return f.formattedValue(c, raw, CellTypeSharedString)
 	case "str":
-		return c.V, nil
+		return bstrUnmarshal(c.V), nil
 	case "inlineStr":
 		if c.IS != nil {
 			return f.formattedValue(&xlsxC{S: c.S, V: c.IS.String()}, raw, CellTypeInlineString)
@@ -635,11 +636,13 @@ func (c *xlsxC) getValueFrom(f *File, d *xlsxSST, raw bool) (string, error) {
 		return f.formattedValue(c, raw, CellTypeInlineString)
 	default:
 		if isNum, precision, decimal := isNumeric(c.V); isNum && !raw {
+			shown := xlsxC{S: c.S, T: c.T} // the cell keeps all its digits
 			if precision > 15 {
-				c.V = strconv.FormatFloat(decimal, 'G', 15, 64)
+				shown.V = strconv.FormatFloat(decimal, 'G', 15, 64)
 			} else {
-				c.V = strconv.FormatFloat(decimal, 'f', -1, 64)
+				shown.V = strconv.FormatFloat(decimal, 'f', -1, 64)
 			}
+			c = &shown
 		}
 		return f.formattedValue(c, raw, CellTypeNumber)
 	}
@@ -785,10 +788,15 @@ type FormulaOpts struct {
 //	    }
 //	}
 func (f *File) SetCellFormula(sheet, cell, formula string, opts ...FormulaOpts) error {
+	f.mu.Lock()
 	ws, err := f.workSheetReader(sheet)
+	f.mu.Unlock()
 	if err != nil {
 		return err
 	}
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	formula = storedTables(formula)
 	c, _, _, err := ws.prepareCellToSet(cell)
 	if err != nil {
 		return err
@@ -1063,22 +1071,31 @@ type HyperlinkOpts struct {
 // the worksheet by given sheet name and cell reference. Note that if the cell
 // in a range reference, the whole hyperlinks will be deleted.
 func (f *File) removeHyperLink(ws *xlsxWorksheet, sheet, cell string) error {
-	for idx := 0; idx < len(ws.Hyperlinks.Hyperlink); idx++ {
-		link := ws.Hyperlinks.Hyperlink[idx]
-		ok, err := f.checkCellInRangeRef(cell, link.Ref)
-		if err != nil {
-			return err
-		}
-		if link.Ref == cell || ok {
-			ws.Hyperlinks.Hyperlink = append(ws.Hyperlinks.Hyperlink[:idx], ws.Hyperlinks.Hyperlink[idx+1:]...)
-			idx--
-			f.deleteSheetRelationships(sheet, link.RID)
-		}
+	if ws.Hyperlinks == nil {
+		return nil
 	}
+	var (
+		failed error
+		gone   []string
+	)
+	ws.Hyperlinks.keep(func(link *xlsxHyperlink) bool {
+		if failed != nil || link.Ref == cell {
+			if failed == nil {
+				gone = append(gone, link.RID)
+			}
+			return failed != nil
+		}
+		ok, err := f.checkCellInRangeRef(cell, link.Ref)
+		if failed = err; ok {
+			gone = append(gone, link.RID)
+		}
+		return !ok
+	})
 	if len(ws.Hyperlinks.Hyperlink) == 0 {
 		ws.Hyperlinks = nil
 	}
-	return nil
+	f.dropLinkTargets(ws, sheet, gone)
+	return failed
 }
 
 // SetCellHyperLink provides a function to set cell hyperlink by given
@@ -1125,20 +1142,31 @@ func (f *File) SetCellHyperLink(sheet, cell, link, linkType string, opts ...Hype
 	}
 
 	var linkData xlsxHyperlink
+	switch linkType {
+	case "None":
+		return f.removeHyperLink(ws, sheet, cell)
+	case "External", "Location":
+	default:
+		return newInvalidLinkTypeError(linkType)
+	}
 	idx := -1
-	if ws.Hyperlinks == nil {
+	if ws.Hyperlinks != nil {
+		if idx = ws.Hyperlinks.of(cell); idx >= 0 {
+			linkData = ws.Hyperlinks.Hyperlink[idx]
+		} else if len(ws.Hyperlinks.Hyperlink) > TotalSheetHyperlinks {
+			return ErrTotalSheetHyperlinks
+		}
+	} else {
 		ws.Hyperlinks = new(xlsxHyperlinks)
 	}
-	for i, hyperlink := range ws.Hyperlinks.Hyperlink {
-		if hyperlink.Ref == cell {
-			idx = i
-			linkData = hyperlink
-			break
+	had := linkData.RID
+	if had != "" { // another link may lead there too
+		for i, link := range ws.Hyperlinks.Hyperlink {
+			if i != idx && link.RID == had {
+				linkData.RID = ""
+				break
+			}
 		}
-	}
-
-	if len(ws.Hyperlinks.Hyperlink) > TotalSheetHyperlinks {
-		return ErrTotalSheetHyperlinks
 	}
 
 	switch linkType {
@@ -1149,17 +1177,13 @@ func (f *File) SetCellHyperLink(sheet, cell, link, linkType string, opts ...Hype
 		linkData = xlsxHyperlink{
 			Ref: cell,
 		}
-		linkData.RID = "rId" + strconv.Itoa(rID)
+		linkData.RID = rID
 		f.addSheetNameSpace(sheet, SourceRelationship)
 	case "Location":
 		linkData = xlsxHyperlink{
 			Ref:      cell,
 			Location: link,
 		}
-	case "None":
-		return f.removeHyperLink(ws, sheet, cell)
-	default:
-		return newInvalidLinkTypeError(linkType)
 	}
 
 	for _, o := range opts {
@@ -1175,6 +1199,9 @@ func (f *File) SetCellHyperLink(sheet, cell, link, linkType string, opts ...Hype
 		return err
 	}
 	ws.Hyperlinks.Hyperlink[idx] = linkData
+	if linkData.RID != had {
+		f.dropLinkTargets(ws, sheet, []string{had})
+	}
 	return err
 }
 
@@ -1421,6 +1448,8 @@ func (f *File) SetCellRichText(sheet, cell string, runs []RichTextRun) error {
 	if err != nil {
 		return err
 	}
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
 	c, col, row, err := ws.prepareCellToSet(cell)
 	if err != nil {
 		return err
@@ -1437,18 +1466,12 @@ func (f *File) SetCellRichText(sheet, cell string, runs []RichTextRun) error {
 	if si.R, err = setRichText(runs); err != nil {
 		return err
 	}
-	f.clearCalcCache()
-	for idx, strItem := range sst.SI {
-		if reflect.DeepEqual(strItem, si) {
-			c.T, c.V = "s", strconv.Itoa(idx)
-			return err
-		}
+	at, err := f.richTextAt(sst, si)
+	if err != nil {
+		return err
 	}
-	sst.SI = append(sst.SI, si)
-	sst.Count++
-	sst.UniqueCount++
-	c.T, c.V = "s", strconv.Itoa(len(sst.SI)-1)
-	return err
+	c.T, c.V, c.IS = "s", strconv.Itoa(at), nil
+	return f.removeFormula(c, ws, sheet)
 }
 
 // SetSheetRow writes an array to row by given worksheet name, starting
@@ -1533,6 +1556,7 @@ func (ws *xlsxWorksheet) prepareCellToSet(cell string) (*xlsxC, int, int, error)
 	if c.f != "" && c.at != [2]int{} {
 		return nil, 0, 0, errArrayPart
 	}
+	ws.textsLost = ws.textsLost || c.T == "s"
 	return c, col, row, nil
 }
 
@@ -1576,7 +1600,7 @@ func (f *File) getCellStringFunc(sheet, cell string, fn func(x *xlsxWorksheet, c
 	if err != nil {
 		return "", err
 	}
-	_, row, err := CellNameToCoordinates(cell)
+	col, row, err := CellNameToCoordinates(cell)
 	if err != nil {
 		return "", err
 	}
@@ -1603,7 +1627,11 @@ func (f *File) getCellStringFunc(sheet, cell string, fn func(x *xlsxWorksheet, c
 		return "", nil
 	}
 	rowData := ws.SheetData.Row[idx]
-	for colIdx := range rowData.C {
+	from := 0
+	if col <= len(rowData.C) && rowData.C[col-1].R == cell { // where it is in a row with no gaps
+		from = col - 1
+	}
+	for colIdx := from; colIdx < len(rowData.C); colIdx++ {
 		colData := &rowData.C[colIdx]
 		if cell == colData.R {
 			val, ok, err := fn(ws, colData)
@@ -1630,15 +1658,16 @@ func (f *File) formattedValue(c *xlsxC, raw bool, cellType CellType) (string, er
 	if err != nil {
 		return c.V, err
 	}
-	if s.CellXfs == nil {
-		return c.V, err
-	}
-	if c.S >= len(s.CellXfs.Xf) || c.S < 0 {
-		return c.V, err
-	}
 	var numFmtID int
-	if s.CellXfs.Xf[c.S].NumFmtID != nil {
+	s.mu.Lock()
+	known := s.CellXfs != nil && 0 <= c.S && c.S < len(s.CellXfs.Xf)
+	if known && s.CellXfs.Xf[c.S].NumFmtID != nil {
 		numFmtID = *s.CellXfs.Xf[c.S].NumFmtID
+	}
+	customCode, custom := s.getCustomNumFmtCode(numFmtID)
+	s.mu.Unlock()
+	if !known {
+		return c.V, err
 	}
 	date1904 := false
 	wb, err := f.workbookReader()
@@ -1648,8 +1677,8 @@ func (f *File) formattedValue(c *xlsxC, raw bool, cellType CellType) (string, er
 	if wb != nil && wb.WorkbookPr != nil {
 		date1904 = wb.WorkbookPr.Date1904
 	}
-	if fmtCode, ok := s.getCustomNumFmtCode(numFmtID); ok {
-		return format(c.V, fmtCode, date1904, cellType, f.options), err
+	if custom {
+		return format(c.V, customCode, date1904, cellType, f.options), err
 	}
 	if fmtCode, ok := f.getBuiltInNumFmtCode(numFmtID); ok {
 		return f.applyBuiltInNumFmt(c, fmtCode, numFmtID, date1904, cellType), err
@@ -1780,16 +1809,7 @@ func (c *xlsxC) convertSharedFormula(cell string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dCol, dRow := col-sharedCol, row-sharedRow
-	ps := efp.ExcelParser()
-	tokens := ps.Parse(c.F.Content)
-	for i := range tokens {
-		token := tokens[i]
-		if token.TType == efp.TokenTypeOperand && token.TSubType == efp.TokenSubTypeRange {
-			tokens[i].TValue = shiftCell(token.TValue, dCol, dRow)
-		}
-	}
-	return ps.Render(), nil
+	return shiftFormula(c.F.Content, col-sharedCol, row-sharedRow), nil
 }
 
 // getSharedFormula find a cell contains the same formula as another cell,

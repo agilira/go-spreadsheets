@@ -144,6 +144,8 @@ func TestRecalculateTimeUpUnsaid(t *testing.T) {
 // A circular dependency chain longer than maxCalcDepth must terminate promptly
 // and be flagged as unknown rather than looping up to TotalRows.
 func TestRecalculateDeepCycleTerminates(t *testing.T) {
+	defer func(was time.Duration) { maxCalcTime = was }(maxCalcTime)
+	maxCalcTime = 500 * time.Millisecond // it takes all it is given
 	f := NewFile()
 	const n = maxCalcDepth + 5
 	for r := 1; r < n; r++ {
@@ -154,7 +156,52 @@ func TestRecalculateDeepCycleTerminates(t *testing.T) {
 	// rather than racing ctx.Deadline().
 	ctx, cancel := context.WithTimeout(context.Background(), maxCalcTime+5*time.Second)
 	defer cancel()
-	_, met, err := f.workedOut(ctx, "Sheet1", "A1")
+	_, met, err := f.workedOut(ctx, "Sheet1", "A1", "")
 	assert.NoError(t, err)
 	assert.NotZero(t, met&metUnknown)
+}
+
+// A long way made by parts gives what it gives at once, without holding all
+// of it: half a gigabyte for one of 25000 cells.
+func TestRecalculateByParts(t *testing.T) {
+	const last = 6 * calcDepthAtOnce
+	f := NewFile()
+	for r := 1; r < last; r++ { // each needs the one below, by way of a range too
+		formula := fmt.Sprintf("A%d+1", r+1)
+		if r%7 == 0 {
+			formula = fmt.Sprintf("SUM(A%d:B%d)+1", r+1, r+1)
+		}
+		assert.NoError(t, f.SetCellFormula("Sheet1", fmt.Sprintf("A%d", r), formula))
+	}
+	assert.NoError(t, f.SetCellValue("Sheet1", fmt.Sprintf("A%d", last), 1))
+	issues, err := f.Recalculate(t.Context())
+	assert.NoError(t, err)
+	assert.Empty(t, issues)
+	assert.Equal(t, fmt.Sprint(last), rawOf(t, f, "A1"))
+
+	// names in names are all of one cell: there are no parts
+	f = NewFile()
+	const names = calcDepthAtOnce + 500
+	for i := range names {
+		assert.NoError(t, f.setNameForTest(fmt.Sprintf("n_%d", i), fmt.Sprintf("n_%d+1", i+1)))
+	}
+	assert.NoError(t, f.setNameForTest(fmt.Sprintf("n_%d", names), "1"))
+	assert.NoError(t, f.SetCellFormula("Sheet1", "A1", "n_0"))
+	issues, err = f.Recalculate(t.Context())
+	assert.NoError(t, err)
+	assert.Empty(t, issues)
+	assert.Equal(t, fmt.Sprint(names+1), rawOf(t, f, "A1"))
+}
+
+// setNameForTest is SetDefinedName without looking at the names there are.
+func (f *File) setNameForTest(name, of string) error {
+	wb, err := f.workbookReader()
+	if err != nil {
+		return err
+	}
+	if wb.DefinedNames == nil {
+		wb.DefinedNames = &xlsxDefinedNames{}
+	}
+	wb.DefinedNames.DefinedName = append(wb.DefinedNames.DefinedName, xlsxDefinedName{Name: name, Data: of})
+	return nil
 }

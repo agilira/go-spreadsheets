@@ -1,0 +1,81 @@
+go-spreadsheets v0.1.1 - Names That Follow
+==========================================
+
+Release Date: 2026-12-29
+Type: Fixes, and references to tables.
+
+ADDED
+-----
+- References to tables are worked out: Table1, Table1[Price],
+  Table1[[#All],[Price]:[Quantity]], Table1[@Price], #Headers, #Data and
+  #Totals.
+- ResizeTable changes the cells a table has, and GetTables says how many of its
+  rows are totals.
+- ErrFormulaCircular tells a formula that needs its own result, and those that
+  need it, from the others that cannot be worked out.
+- ErrTableOverlap: a table cannot share cells with another one.
+- ErrWorkbookTampered: an encrypted workbook that was damaged or changed is
+  not opened.
+
+FIXED
+-----
+- DEC2BIN, DEC2HEX, DEC2OCT and the other conversions between bases give a
+  negative number its ten digits when places are given too.
+- A table keeps its row of totals, and the formulas of its columns, when rows
+  or columns are put in or taken out. Its filter leaves the totals out.
+- SetSheetName renames the sheet in formulas, conditional formats, validation
+  lists, links, charts and pivot tables too. Names defined for a sheet whose
+  name needs quotes follow it as well.
+- The columns of a table take the names their heads have when the file is
+  written.
+- Charts made here follow their cells when their sheet's name needs quotes
+  and rows or columns are put in.
+- Putting in or taking out rows and columns changes only the references of a
+  formula: constants in braces, spaces and quotes stay as they are written. A
+  reference pushed off the sheet is #REF!. Formulas of conditional formats,
+  controls, shapes, linked pictures and tables of other sheets follow too, and
+  so do page breaks, ranges free to write in and errors not to be shown.
+- An area whose first row or column is taken out begins at the next one.
+- A column of a table keeps its total, its formula and its filter when its head
+  is given another text, and the formulas that ask for it take the new name.
+- Tables without heads keep their first row of data. A table left with no rows
+  goes, with its part.
+- SetCellFormula writes Table1[@Price] as a file has to have it,
+  Table1[[#This Row],[Price]].
+- SetSheetName returns an error for a sheet there is not, and for a name
+  another sheet has.
+- DeleteSheet takes with the sheet its tables, comments, drawings and charts;
+  what referred to it is #REF!. NewSheet and CopySheet never write over the
+  part of another sheet.
+- Save and SaveAs put the new file in place of the old one only when it is
+  whole: a disk that is full leaves the one before.
+- A text written over or taken out is no more in the saved file.
+- GetRows and GetCols return an error when the cells cannot be read.
+- Reading a cell never changes the digits it has. A text such as _x000a_ stays
+  that text.
+- ROW, ROWS, COLUMN, COLUMNS, ISREF, SHEET, ISFORMULA and FORMULATEXT ask where
+  a cell is, not what is in it: =ROWS(A$1:A1) in A1 is 1, not a circular
+  formula. ROWS and COLUMNS count those of an array too.
+- A link whose relation has a name of another program's, or shares it with
+  another link, can be changed. A link on many cells goes with the last of them.
+- SetCellRichText takes the place of a formula too.
+- The names of the sheets in the properties of the file go when they are no
+  more those.
+- How a range was sorted, and the cells that are watched, move with the rows and
+  the columns.
+- NewStyle, SetCellStyle, SetCellFormula and the reading of cells may be called
+  at the same time.
+
+FASTER
+------
+- A worksheet of 400,000 cells is read in a seventh of the time and of the
+  memory, and written in a third of the time.
+- GetRows and GetCols of a worksheet in memory read it from there.
+- COUNTIF, SUMIFS, VLOOKUP, MATCH and XLOOKUP find a value in a column without
+  reading all of it: 60,000 of them on 20,000 rows take 2 seconds.
+- References to whole rows, and shared formulas.
+- A cell far along a row is read as quickly as the first.
+- A long chain of cells, each of the one before, takes a seventh of the memory,
+  and CalcCellValue works out one of any length.
+- Many texts with a format, links, merged cells, different styles or tables,
+  and files with a password.

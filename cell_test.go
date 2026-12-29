@@ -599,8 +599,8 @@ func TestGetCellFormula(t *testing.T) {
 		`2*A2`:                 `2*A3`,
 		`2*A1A`:                `2*A1A`,
 		`2*$A$2+LEN("")`:       `2*$A$2+LEN("")`,
-		`SUMIF(A:A,$B11, 5:5)`: `SUMIF(A:A,$B12,6:6)`,
-		`SUMIF(A:A,B$11, 5:5)`: `SUMIF(A:A,B$11,6:6)`,
+		`SUMIF(A:A,$B11, 5:5)`: `SUMIF(A:A,$B12, 6:6)`,
+		`SUMIF(A:A,B$11, 5:5)`: `SUMIF(A:A,B$11, 6:6)`,
 	} {
 		f.Sheet.Delete("xl/worksheets/sheet1.xml")
 		f.Pkg.Store("xl/worksheets/sheet1.xml", []byte(fmt.Sprintf(sheetData, sharedFormula)))
@@ -1403,5 +1403,43 @@ func TestLettersOfText(t *testing.T) {
 		got, err := f.CalcCellValue("Sheet1", "A1")
 		assert.Equal(t, strings.HasPrefix(want, "#"), err != nil, formula)
 		assert.Equal(t, want, got, formula)
+	}
+}
+
+// A cell far along a row is read as quickly as the first: the names of all
+// those before it were compared, minutes for a sheet of long rows.
+func TestCellsOfLongRowsAreQuick(t *testing.T) {
+	f := NewFile()
+	row := make([]int, MaxColumns)
+	for i := range row {
+		row[i] = i + 1
+	}
+	assert.NoError(t, f.SetSheetRow("Sheet1", "A1", &row))
+	assert.NoError(t, f.SetCellFormula("Sheet1", "XFD2", "A1"))
+	names := make([]string, MaxColumns)
+	for i := range names {
+		names[i], _ = CoordinatesToCellName(i+1, 1)
+	}
+	begun := time.Now()
+	for range 4 {
+		for i, name := range names {
+			if got, err := f.GetCellValue("Sheet1", name); err != nil || got != strconv.Itoa(i+1) {
+				t.Fatal(name, got, err)
+			}
+		}
+	}
+	assert.Less(t, time.Since(begun), 1500*time.Millisecond) // some 0.05 s; it was several seconds
+	formula, err := f.GetCellFormula("Sheet1", "XFD2")
+	assert.NoError(t, err)
+	assert.Equal(t, "A1", formula)
+
+	// a row with gaps, and cells not in their place
+	ws, err := f.workSheetReader("Sheet1")
+	assert.NoError(t, err)
+	ws.SheetData.Row = []xlsxRow{{R: 1, C: []xlsxC{{R: "B1", V: "2"}, {R: "D1", V: "4"}, {R: "C1", V: "3"}}}}
+	for name, want := range map[string]string{"A1": "", "B1": "2", "C1": "3", "D1": "4", "E1": ""} {
+		got, err := f.GetCellValue("Sheet1", name)
+		assert.NoError(t, err)
+		assert.Equal(t, want, got, name)
 	}
 }

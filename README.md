@@ -96,7 +96,7 @@ To report a vulnerability: [SECURITY.md](./SECURITY.md).
 
 ## What it does not do
 
-It says so, in the issues it returns, for: references to a table's columns (`Table1[Price]`), a whole table by its name, ranges met by a space (`A1:B2 B2:C3`), `LET`, `LAMBDA`, `FILTER`, `OFFSET`, other files, and macros, which are kept but not run. Nor does it guess: a date or a number written as a text that each country reads its own way (`29/12/2026`, `1,000`) is left unknown, `2026-12-29` is not. What-if tables, and array formulas that would now spread over more cells or fewer, are left to Excel.
+It says so, in the issues it returns, for: ranges met by a space (`A1:B2 B2:C3`), `LET`, `LAMBDA`, `FILTER`, `OFFSET`, other files, and macros, which are kept but not run. Nor does it guess: a date or a number written as a text that each country reads its own way (`29/12/2026`, `1,000`) is left unknown, `2026-12-29` is not. What-if tables, and array formulas that would now spread over more cells or fewer, are left to Excel.
 
 ## Compatibility and Support
 

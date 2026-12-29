@@ -54,13 +54,31 @@ type Cols struct {
 //	    fmt.Println()
 //	}
 func (f *File) GetCols(sheet string, opts ...Options) ([][]string, error) {
+	if ws := f.sheetAtOnce(sheet); ws != nil {
+		values, last := make([][]string, 0, 64), 0
+		if f.loadedValues(ws, f.getOptions(opts...).RawCellValue, func(col, row int, value string, _ bool) {
+			for len(values) < col {
+				values = append(values, nil)
+			}
+			values[col-1] = append(appendSpace(row-len(values[col-1]), values[col-1]), value)
+			last = row
+		}) {
+			for i := range values {
+				values[i] = appendSpace(last-len(values[i]), values[i])
+			}
+			return values, nil
+		}
+	}
 	cols, err := f.Cols(sheet)
 	if err != nil {
 		return nil, err
 	}
 	results := make([][]string, 0, 64)
 	for cols.Next() {
-		col, _ := cols.Rows(opts...)
+		col, err := cols.Rows(opts...)
+		if err != nil {
+			return results, err
+		}
 		results = append(results, col)
 	}
 	return results, nil

@@ -66,6 +66,7 @@ type xlsxWorksheet struct {
 	// ours, last: the stream writer takes the fields above by their place
 	arraysSet  bool    // the cells its array formulas cover know it
 	dataTables [][]int // the ranges its what-if tables cover
+	textsLost  bool    // a cell of it with a shared text was changed or taken out
 }
 
 // xlsxDrawing change r:id to rid in the namespace.
@@ -504,19 +505,18 @@ type xlsxX14DataValidations struct {
 //	 s (Shared String)         | Cell containing a shared string.
 //	 str (String)              | Cell containing a formula string.
 type xlsxC struct {
-	XMLName  xml.Name `xml:"c"`
-	XMLSpace xml.Attr `xml:"space,attr,omitempty"`
-	R        string   `xml:"r,attr,omitempty"` // Cell ID, e.g. A1
-	S        int      `xml:"s,attr,omitempty"` // Style reference
-	T        string   `xml:"t,attr,omitempty"` // Type
-	Cm       *uint    `xml:"cm,attr"`
-	Vm       *uint    `xml:"vm,attr"`
-	Ph       *bool    `xml:"ph,attr"`
-	F        *xlsxF   `xml:"f"`           // Formula
-	V        string   `xml:"v,omitempty"` // Value
-	IS       *xlsxSI  `xml:"is"`
-	f        string   // an array formula's, of a cell its array covers
-	at       [2]int   // which place of that array is shown: its row, its column
+	XMLSpace xlsxSpace `xml:"space,attr,omitempty"`
+	R        string    `xml:"r,attr,omitempty"` // Cell ID, e.g. A1
+	S        int       `xml:"s,attr,omitempty"` // Style reference
+	T        string    `xml:"t,attr,omitempty"` // Type
+	Cm       *uint     `xml:"cm,attr"`
+	Vm       *uint     `xml:"vm,attr"`
+	Ph       *bool     `xml:"ph,attr"`
+	F        *xlsxF    `xml:"f"`           // Formula
+	V        string    `xml:"v,omitempty"` // Value
+	IS       *xlsxSI   `xml:"is"`
+	f        string    // an array formula's, of a cell its array covers
+	at       [2]int    // which place of that array is shown: its row, its column
 }
 
 // xlsxF represents a formula for the cell. The formula expression is
@@ -653,6 +653,8 @@ type xlsxCfvo struct {
 type xlsxHyperlinks struct {
 	XMLName   xml.Name        `xml:"hyperlinks"`
 	Hyperlink []xlsxHyperlink `xml:"hyperlink"`
+	places    map[string]int  // where the link of each cell is, of the first ones
+	placed    int             // how many of them are in places
 }
 
 // xlsxHyperlink directly maps the hyperlink element in the namespace

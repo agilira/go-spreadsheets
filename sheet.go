@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/tiendc/go-deepcopy"
 )
@@ -68,7 +69,8 @@ func (f *File) NewSheet(sheet string) (int, error) {
 			sheetID = v.SheetID
 		}
 	}
-	sheetID++
+	for sheetID++; f.partTaken("xl/worksheets/sheet" + strconv.Itoa(sheetID) + ".xml"); sheetID++ {
+	}
 	// Update [Content_Types].xml
 	_ = f.setContentTypes("/xl/worksheets/sheet"+strconv.Itoa(sheetID)+".xml", ContentTypeSpreadSheetMLWorksheet)
 	// Create new sheet /xl/worksheets/sheet%d.xml
@@ -83,6 +85,8 @@ func (f *File) NewSheet(sheet string) (int, error) {
 // contentTypesReader provides a function to get the pointer to the
 // [Content_Types].xml structure after deserialization.
 func (f *File) contentTypesReader() (*xlsxTypes, error) {
+	f.readMu.Lock()
+	defer f.readMu.Unlock()
 	if f.ContentTypes == nil {
 		f.ContentTypes = new(xlsxTypes)
 		f.ContentTypes.mu.Lock()
@@ -156,6 +160,9 @@ func (f *File) workSheetWriter() {
 				f.mergeExpandedCols(sheet)
 			}
 			sheet.SheetData.Row = trimRow(&sheet.SheetData)
+			if sheet.textsLost {
+				f.textsLost.Store(true)
+			}
 			if sheet.SheetPr != nil || sheet.Drawing != nil || sheet.Hyperlinks != nil || sheet.Picture != nil || sheet.TableParts != nil {
 				f.addNameSpaces(p.(string), SourceRelationship)
 			}
@@ -354,10 +361,9 @@ func (f *File) getActiveSheetID() int {
 }
 
 // SetSheetName provides a function to set the worksheet name by given source and
-// target worksheet names. Maximum 31 characters are allowed in sheet title and
-// this function only changes the name of the sheet and will not update the
-// sheet name in the formula or reference associated with the cell. So there
-// may be problem formula error or reference missing.
+// target worksheet names. Maximum 31 characters are allowed in sheet title. All
+// that names the sheet, formulas, names, links and charts, follows it. A name
+// that another sheet has is an error.
 func (f *File) SetSheetName(source, target string) error {
 	var err error
 	if err = checkSheetName(target); err != nil {
@@ -366,20 +372,34 @@ func (f *File) SetSheetName(source, target string) error {
 	if target == source {
 		return err
 	}
+	// the source may have a name other programs allow
+	index := slices.IndexFunc(f.GetSheetList(), func(name string) bool { return strings.EqualFold(name, source) })
+	if index == -1 {
+		return ErrSheetNotExist{source}
+	}
+	if other, _ := f.GetSheetIndex(target); other != -1 && other != index {
+		return ErrExistsSheet
+	}
+	// all is read before anything changes
+	if err = f.changeFormulas(func(_, formula string) (string, error) { return formula, nil }); err != nil {
+		return err
+	}
 	f.clearCalcCache()
 	wb, _ := f.workbookReader()
-	for k, v := range wb.Sheets.Sheet {
-		if v.Name == source {
-			wb.Sheets.Sheet[k].Name = target
-			f.sheetMap[target] = f.sheetMap[source]
-			delete(f.sheetMap, source)
-		}
+	source = wb.Sheets.Sheet[index].Name // as it is written there
+	wb.Sheets.Sheet[index].Name = target
+	if path, ok := f.sheetMap[source]; ok {
+		delete(f.sheetMap, source)
+		f.sheetMap[target] = path
+	}
+	if err = f.renameReferences(source, target); err != nil {
+		return err
 	}
 	if wb.DefinedNames == nil {
 		return err
 	}
 	for i, dn := range wb.DefinedNames.DefinedName {
-		wb.DefinedNames.DefinedName[i].Data = adjustRangeSheetName(dn.Data, source, target)
+		wb.DefinedNames.DefinedName[i].Data = renameSheetIn(dn.Data, source, target)
 	}
 	return err
 }
@@ -551,9 +571,8 @@ func (f *File) setSheetBackground(sheet, extension string, file []byte) error {
 }
 
 // DeleteSheet provides a function to delete worksheet in a workbook by given
-// worksheet name. Use this method with caution, which will affect changes in
-// references such as formulas, charts, and so on. If there is any referenced
-// value of the deleted worksheet, it will cause a file error when you open
+// worksheet name. What refers to its cells, in formulas, names and charts, is
+// #REF! after, as in Excel; its tables, comments, drawings and charts go with
 // it. This function will be invalid when only one worksheet is left.
 func (f *File) DeleteSheet(sheet string) error {
 	if err := checkSheetName(sheet); err != nil {
@@ -562,9 +581,9 @@ func (f *File) DeleteSheet(sheet string) error {
 	if idx, _ := f.GetSheetIndex(sheet); f.SheetCount == 1 || idx == -1 {
 		return nil
 	}
+	f.textsLost.Store(true)
 	f.clearCalcCache()
 	wb, _ := f.workbookReader()
-	wbRels, _ := f.relsReader(f.getWorkbookRelsPath())
 	activeSheetName := f.GetSheetName(f.GetActiveSheetIndex())
 	deleteLocalSheetID, _ := f.GetSheetIndex(sheet)
 	deleteAndAdjustDefinedNames(wb, deleteLocalSheetID)
@@ -575,30 +594,51 @@ func (f *File) DeleteSheet(sheet string) error {
 		}
 
 		wb.Sheets.Sheet = append(wb.Sheets.Sheet[:idx], wb.Sheets.Sheet[idx+1:]...)
-		var sheetXML, rels string
-		if wbRels != nil {
-			for _, rel := range wbRels.Relationships {
-				if rel.ID == v.ID {
-					sheetXML = f.getWorksheetPath(rel.Target)
-					sheetXMLPath, _ := f.getSheetXMLPath(sheet)
-					rels = "xl/worksheets/_rels/" + strings.TrimPrefix(sheetXMLPath, "xl/worksheets/") + ".rels"
-				}
-			}
-		}
+		sheetXML, _ := f.getSheetXMLPath(sheet)
+		sheetID := v.SheetID
 		target := f.deleteSheetFromWorkbookRels(v.ID)
 		_ = f.removeContentTypesPart(ContentTypeSpreadSheetMLWorksheet, target)
-		_ = f.deleteCalcChain(f.getSheetID(sheet), "")
+		_ = f.deleteCalcChain(sheetID, "")
 		delete(f.sheetMap, v.Name)
 		f.Pkg.Delete(sheetXML)
-		f.Pkg.Delete(rels)
-		f.Relationships.Delete(rels)
 		f.Sheet.Delete(sheetXML)
 		f.xmlAttr.Delete(sheetXML)
+		f.checked.Delete(sheetXML)
+		if path, ok := f.tempFiles.LoadAndDelete(sheetXML); ok {
+			_ = os.Remove(path.(string))
+		}
+		f.removeOrphans(sheetRelsPath(sheetXML))
 		f.SheetCount--
 	}
 	index, err := f.GetSheetIndex(activeSheetName)
 	f.SetActiveSheet(index)
-	return err
+	if err != nil && activeSheetName != "" {
+		return err
+	}
+	return f.forgetSheet(sheet)
+}
+
+// forgetSheet makes #REF! of what refers to a sheet that is no more.
+func (f *File) forgetSheet(sheet string) error {
+	change := func(_, formula string) (string, error) {
+		return rewriteReferences(formula, func(of, cells string) (string, error) {
+			if strings.EqualFold(of, sheet) {
+				return formulaErrorREF, nil
+			}
+			return cells, nil
+		})
+	}
+	wb, err := f.workbookReader()
+	if err != nil {
+		return err
+	}
+	if wb.DefinedNames != nil {
+		for i := range wb.DefinedNames.DefinedName {
+			name := &wb.DefinedNames.DefinedName[i]
+			name.Data, _ = change("", name.Data)
+		}
+	}
+	return f.changeFormulas(change)
 }
 
 // MoveSheet moves a sheet to a specified position in the workbook. The function
@@ -751,27 +791,76 @@ func (f *File) copySheet(from, to int) error {
 	if err != nil {
 		return err
 	}
+	f.textsLost.Store(true) // what the other had goes
 	f.clearCalcCache()
 	worksheet := &xlsxWorksheet{}
 	err = deepcopy.Copy(worksheet, sheet)
-	toSheetID := strconv.Itoa(f.getSheetID(f.GetSheetName(to)))
-	sheetXMLPath := "xl/worksheets/sheet" + toSheetID + ".xml"
+	if err != nil {
+		return err
+	}
+	sheetXMLPath, ok := f.getSheetXMLPath(f.GetSheetName(to))
+	if !ok || !strings.HasPrefix(sheetXMLPath, "xl/worksheets/") {
+		return newNotWorksheetError(f.GetSheetName(to))
+	}
 	if len(worksheet.SheetViews.SheetView) > 0 {
 		worksheet.SheetViews.SheetView[0].TabSelected = false
 	}
-	worksheet.Drawing = nil
-	worksheet.TableParts = nil
-	worksheet.PageSetUp = nil
-	f.Sheet.Store(sheetXMLPath, worksheet)
-	toRels := "xl/worksheets/_rels/sheet" + toSheetID + ".xml.rels"
-	fromRels := "xl/worksheets/_rels/sheet" + strconv.Itoa(f.getSheetID(fromSheet)) + ".xml.rels"
-	if rels, ok := f.Pkg.Load(fromRels); ok && rels != nil {
-		f.Pkg.Store(toRels, rels.([]byte))
+	// what is in parts of its own is not copied, nor what asks for it
+	worksheet.Drawing, worksheet.LegacyDrawing, worksheet.LegacyDrawingHF, worksheet.DrawingHF = nil, nil, nil, nil
+	worksheet.TableParts, worksheet.PageSetUp, worksheet.CustomProperties = nil, nil, nil
+	worksheet.OleObjects, worksheet.Controls = nil, nil
+	worksheet.AlternateContent, worksheet.DecodeAlternateContent = nil, nil
+	if worksheet.ExtLst != nil {
+		worksheet.ExtLst.Ext = extWithParts.ReplaceAllStringFunc(worksheet.ExtLst.Ext, func(ext string) string {
+			if strings.Contains(ext, "r:id=") {
+				return ""
+			}
+			return ext
+		})
 	}
+	f.Sheet.Store(sheetXMLPath, worksheet)
 	fromSheetXMLPath, _ := f.getSheetXMLPath(fromSheet)
-	fromSheetAttr, _ := f.xmlAttr.Load(fromSheetXMLPath)
-	f.xmlAttr.Store(sheetXMLPath, fromSheetAttr)
-	return err
+	if attrs, ok := f.xmlAttr.Load(fromSheetXMLPath); ok {
+		f.xmlAttr.Store(sheetXMLPath, attrs)
+	}
+	f.removeOrphans(sheetRelsPath(sheetXMLPath))
+	rels, err := f.relsReader(sheetRelsPath(fromSheetXMLPath))
+	if err != nil || rels == nil {
+		return err
+	}
+	kept := &xlsxRelationships{}
+	for _, rel := range rels.Relationships {
+		if rel.Type == SourceRelationshipHyperLink || worksheet.Picture != nil && rel.ID == worksheet.Picture.RID {
+			kept.Relationships = append(kept.Relationships, rel)
+		}
+	}
+	if len(kept.Relationships) > 0 {
+		f.Relationships.Store(sheetRelsPath(sheetXMLPath), kept)
+	}
+	return nil
+}
+
+// extWithParts is one of what a later Excel added to a worksheet.
+var extWithParts = regexp.MustCompile(`(?s)<(?:\w+:)?ext[\s>].*?</(?:\w+:)?ext>`)
+
+// sheetRelsPath is where the relationships of a worksheet are.
+func sheetRelsPath(sheetXMLPath string) string {
+	return "xl/worksheets/_rels/" + strings.TrimPrefix(sheetXMLPath, "xl/worksheets/") + ".rels"
+}
+
+// partTaken says whether the file has a part of this name.
+func (f *File) partTaken(name string) bool {
+	for _, parts := range []*sync.Map{&f.Pkg, &f.Sheet, &f.tempFiles} {
+		if _, ok := parts.Load(name); ok {
+			return true
+		}
+	}
+	for _, path := range f.sheetMap {
+		if strings.EqualFold(path, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // getSheetState returns sheet visible enumeration by given hidden status.
@@ -1549,7 +1638,7 @@ func checkSheetName(name string) error {
 	if strings.HasPrefix(name, "'") || strings.HasSuffix(name, "'") {
 		return ErrSheetNameSingleQuote
 	}
-	if strings.ContainsAny(name, ":\\/?*[]") {
+	if strings.ContainsAny(name, ":\\/?*[]") || strings.ContainsFunc(name, func(r rune) bool { return r < ' ' }) {
 		return ErrSheetNameInvalid
 	}
 	return nil

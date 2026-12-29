@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -99,36 +100,12 @@ func (f *File) InsertRowsLike(sheet string, row, n, like int) error {
 	return nil
 }
 
-// adjustCharts moves what the charts of the workbook show with the cells of
-// a worksheet.
-func (f *File) adjustCharts(sheet string, dir adjustDirection, num, offset int) error {
-	var err error
-	f.Pkg.Range(func(k, v any) bool {
-		path, _ := k.(string)
-		content, ok := v.([]byte)
-		if !ok || !strings.HasPrefix(path, "xl/charts/chart") || !strings.HasSuffix(path, ".xml") {
-			return true
-		}
-		changed := false
-		next := chartFormula.ReplaceAllFunc(content, func(found []byte) []byte {
-			m := chartFormula.FindSubmatch(found)
-			was := formulaUnescaper.Replace(string(m[2]))
-			now, e := f.adjustFormulaRef(sheet, "", was, false, dir, num, offset)
-			if e != nil {
-				err = e
-			}
-			if e != nil || now == was {
-				return found
-			}
-			changed = true
-			return []byte(string(m[1]) + formulaEscaper.Replace(now) + string(m[3]))
-		})
-		if changed && err == nil {
-			f.Pkg.Store(path, next)
-		}
-		return err == nil
+// adjustParts moves what the charts, the tables, the shapes and the controls
+// of the workbook take from the cells of a worksheet.
+func (f *File) adjustParts(sheet string, dir adjustDirection, num, offset int) error {
+	return f.changeParts(func(at, formula string) (string, error) {
+		return f.adjustFormulaRef(sheet, at, formula, false, dir, num, offset)
 	})
-	return err
 }
 
 // chartFormula is a reference in a chart: <c:f>Sheet1!$A$1:$A$4</c:f>.
@@ -365,4 +342,82 @@ func movedShape(shape string, dir adjustDirection, num, offset int) (string, boo
 		}
 		return m[1] + strings.Join(at, ",") + m[3]
 	}), true
+}
+
+// protectedPlace is a range of cells some may write in, the sheet protected.
+var protectedPlace = regexp.MustCompile(`(?s)(<(?:\w+:)?protectedRange\s[^<>]*?\bsqref=")([^"<>]+)("(?:[^<>]*/>|.*?</(?:\w+:)?protectedRange>))`)
+
+// adjustPlaces moves the breaks between pages, the ranges that may be written
+// in and the errors not to be shown with their cells.
+func (f *File) adjustPlaces(ws *xlsxWorksheet, dir adjustDirection, num, offset int) error {
+	if dir == rows && ws.RowBreaks != nil {
+		if ws.RowBreaks.move(num, offset, TotalRows); len(ws.RowBreaks.Brk) == 0 {
+			ws.RowBreaks = nil
+		}
+	}
+	if dir == columns && ws.ColBreaks != nil {
+		if ws.ColBreaks.move(num, offset, MaxColumns); len(ws.ColBreaks.Brk) == 0 {
+			ws.ColBreaks = nil
+		}
+	}
+	if ws.ProtectedRanges != nil {
+		var err error
+		if ws.ProtectedRanges.Content, err = f.adjustRefsIn(ws.ProtectedRanges.Content, protectedPlace, dir, num, offset); err != nil {
+			return err
+		}
+		if strings.TrimSpace(ws.ProtectedRanges.Content) == "" {
+			ws.ProtectedRanges = nil
+		}
+	}
+	if ws.CellWatches != nil {
+		var err error
+		if ws.CellWatches.Content, err = f.adjustRefsIn(ws.CellWatches.Content, watched, dir, num, offset); err != nil {
+			return err
+		}
+		if strings.TrimSpace(ws.CellWatches.Content) == "" {
+			ws.CellWatches = nil
+		}
+	}
+	ws.SortState = f.adjustSort(ws.SortState, dir, num, offset)
+	if ws.IgnoredErrors != nil {
+		kept := ws.IgnoredErrors.IgnoredError[:0]
+		for _, e := range ws.IgnoredErrors.IgnoredError {
+			now, err := f.adjustCellRef(e.Sqref, dir, num, offset)
+			if err != nil {
+				return err
+			}
+			if e.Sqref = now; now != "" {
+				kept = append(kept, e)
+			}
+		}
+		if ws.IgnoredErrors.IgnoredError = kept; len(kept) == 0 {
+			ws.IgnoredErrors = nil
+		}
+	}
+	return nil
+}
+
+// move moves the breaks, each after the row or the column of its number,
+// with what begins the page after it.
+func (b *xlsxBreaks) move(num, offset, last int) {
+	seen := map[int]bool{0: true}
+	b.ManualBreakCount = 0
+	b.Brk = slices.DeleteFunc(b.Brk, func(brk *xlsxBrk) bool {
+		if brk == nil {
+			return true
+		}
+		if at, ok := movedPlace(brk.ID+1, num, offset); ok {
+			brk.ID = at - 1
+		} else {
+			brk.ID = num - 1
+		}
+		if seen[brk.ID] || brk.ID >= last {
+			return true
+		}
+		if seen[brk.ID] = true; brk.Man {
+			b.ManualBreakCount++
+		}
+		return false
+	})
+	b.Count = len(b.Brk)
 }

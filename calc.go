@@ -14,6 +14,7 @@ package spreadsheets
 import (
 	"bytes"
 	"container/list"
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -32,7 +33,6 @@ import (
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
-	"unsafe"
 
 	"github.com/xuri/efp"
 	"golang.org/x/text/encoding/charmap"
@@ -250,6 +250,8 @@ type calcContext struct {
 	// says maxCalcDepth was met: what is worked out so is not kept
 	depth   int
 	tooDeep bool
+	// most is less than maxCalcDepth where who asks can go on by parts
+	most int
 	// deepAt is the first cell met past maxCalcDepth: worked out alone, it
 	// makes the way shorter
 	deepAt [2]string
@@ -263,6 +265,10 @@ type calcContext struct {
 	making map[string]bool
 	// met is what the calculation met on its way (metUnknown, metVolatile)
 	met uint8
+	// formula is the one of the first cell asked for, when it is known
+	formula string
+	// placeOnly asks of a reference where it is, and does not read its cells
+	placeOnly bool
 }
 
 // cellRef defines the structure of a cell reference.
@@ -300,15 +306,17 @@ const (
 
 // formulaArg is the argument of a formula or function.
 type formulaArg struct {
-	SheetName            string
-	Number               float64
-	String               string
-	List                 []formulaArg
-	Matrix               [][]formulaArg
-	Boolean              bool
-	Error                string
-	Type                 ArgType
+	Number  float64
+	String  string
+	List    []formulaArg
+	Matrix  [][]formulaArg
+	Boolean bool
+	Type    ArgType
+	Error   string
+	// cellRefs and cellRanges are the places it is of
 	cellRefs, cellRanges *list.List
+	// kept is the range Matrix is of, when it is one of those kept
+	kept *keptRange
 }
 
 // Value returns a string data type of the formula argument.
@@ -910,12 +918,7 @@ func (f *File) CalcCellValue(sheet, cell string, opts ...Options) (result string
 			return cachedResult.(string), nil
 		}
 	}
-	if token, err = f.calcCellValue(&calcContext{
-		entry:             entry,
-		maxCalcIterations: options.MaxCalcIterations,
-		iterations:        make(map[string]uint),
-		iterationsCache:   make(map[string]formulaArg),
-	}, sheet, cell); err != nil {
+	if token, err = f.calcByParts(sheet, cell, entry, options.MaxCalcIterations); err != nil {
 		result = token.String
 		return
 	}
@@ -944,6 +947,32 @@ func (f *File) CalcCellValue(sheet, cell string, opts ...Options) (result string
 		f.storeCalcCache(entry, result, rawCellValue)
 	}
 	return
+}
+
+// calcByParts is a cell's result for CalcCellValue. Too many cells each
+// waiting for the next, those furthest are worked out first.
+func (f *File) calcByParts(sheet, cell, entry string, iterations uint) (token formulaArg, err error) {
+	until := time.Now().Add(maxCalcTime)
+	for _, most := range []int{calcDepthAtOnce, maxCalcDepth} {
+		calc := &calcContext{
+			entry:             entry,
+			maxCalcIterations: iterations,
+			iterations:        make(map[string]uint),
+			iterationsCache:   make(map[string]formulaArg),
+			until:             until,
+			most:              most,
+		}
+		token, err = f.calcCellValue(calc, sheet, cell)
+		if !calc.tooDeep || most == maxCalcDepth || time.Now().After(until) {
+			break
+		}
+		if calc.deepAt[1] != "" && f.options.MaxCalcIterations == 0 {
+			ctx, cancel := context.WithDeadline(context.Background(), until)
+			_, _, _ = f.workedOut(ctx, calc.deepAt[0], calc.deepAt[1], "")
+			cancel()
+		}
+	}
+	return token, err
 }
 
 // storeCalcCache stores the calculated result in the cache with the given entry
@@ -979,7 +1008,12 @@ func (f *File) calcCellValue(ctx *calcContext, sheet, cell string) (result formu
 	if formula == "" {
 		return f.cellResolver(ctx, sheet, cell)
 	}
-	if ctx.depth++; ctx.depth > maxCalcDepth {
+	return f.calcFormula(ctx, sheet, cell, formula)
+}
+
+// calcFormula is the value of the formula of a cell.
+func (f *File) calcFormula(ctx *calcContext, sheet, cell, formula string) (formulaArg, error) {
+	if ctx.depth++; ctx.depth > ctx.deepest() {
 		ctx.depth--
 		ctx.stop(sheet, cell)
 		return newErrorFormulaArg(formulaErrorNUM, errCalcDepth.Error()), errCalcDepth
@@ -1205,6 +1239,9 @@ func (cr *cellRange) prepareCellRange(col, row bool, cellRef cellRef) error {
 func (f *File) parseReference(ctx *calcContext, sheet, reference string) (formulaArg, error) {
 	reference = strings.ReplaceAll(reference, "$", "")
 	if parts := split3DReference(reference); len(parts) == 3 {
+		if ctx != nil {
+			ctx.placeOnly = false
+		}
 		return f.parse3DReference(ctx, parts)
 	}
 	ranges, cellRanges, cellRefs := strings.Split(reference, ":"), list.New(), list.New()
@@ -1376,7 +1413,11 @@ func (f *File) cellResolver(ctx *calcContext, sheet, cell string) (formulaArg, e
 		return cached.(formulaArg), err
 	}
 
-	if formula, _ := f.getCellFormula(sheet, cell, true); len(formula) != 0 {
+	formula := ctx.formula // read already
+	if ctx.formula = ""; formula == "" {
+		formula, _ = f.getCellFormula(sheet, cell, true)
+	}
+	if len(formula) != 0 {
 		ctx.mu.Lock()
 		if ctx.iterations == nil {
 			ctx.iterations, ctx.iterationsCache = map[string]uint{}, map[string]formulaArg{}
@@ -1391,7 +1432,7 @@ func (f *File) cellResolver(ctx *calcContext, sheet, cell string) (formulaArg, e
 					ctx.making = map[string]bool{}
 				}
 				ctx.making[ref] = true
-				arg, _ = f.calcCellValue(ctx, sheet, cell)
+				arg, _ = f.calcFormula(ctx, sheet, cell, formula)
 				delete(ctx.making, ref)
 				if arg.Type == ArgString && f.calcText.Add(int64(len(arg.String))) > maxCalcText {
 					ctx.met |= metUnknown
@@ -1412,7 +1453,7 @@ func (f *File) cellResolver(ctx *calcContext, sheet, cell string) (formulaArg, e
 			}
 			ctx.mu.Unlock()
 			if f.options.MaxCalcIterations == 0 && ctx.making[ref] {
-				ctx.met |= metUnknown // a circular reference: Excel asks what to do
+				ctx.met |= metUnknown | metCircular // Excel asks what to do
 			}
 			return ctx.iterationsCache[ref], nil
 		}
@@ -1464,11 +1505,16 @@ type rangeKey struct {
 const maxRangesKept = 1 << 19
 
 // keptRange are the first rows of a range, those that are kept.
-func (f *File) keptRange(key rangeKey, rows int) [][]formulaArg {
-	kept, _ := f.rangeCache.Load(key)
-	matrix, _ := kept.([][]formulaArg)
-	rows = min(rows, len(matrix))
-	return matrix[:rows:rows]
+func (f *File) keptRange(key rangeKey, rows int) (*keptRange, [][]formulaArg) {
+	at, ok := f.rangeCache.Load(key)
+	if !ok {
+		return nil, nil
+	}
+	kept := at.(*keptRange)
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	rows = min(rows, len(kept.matrix))
+	return kept, kept.matrix[:rows:rows]
 }
 
 // keepRange keeps the values of a range from the second time it is asked
@@ -1478,10 +1524,14 @@ func (f *File) keepRange(ctx *calcContext, key rangeKey, matrix [][]formulaArg) 
 	if ctx.entry != "" || f.options.MaxCalcIterations != 0 {
 		return
 	}
-	if _, asked := f.rangeCache.LoadOrStore(key, [][]formulaArg(nil)); !asked {
+	at, asked := f.rangeCache.LoadOrStore(key, &keptRange{})
+	if !asked {
 		return
 	}
-	size := int64(len(matrix)-len(f.keptRange(key, len(matrix)))) * int64(matrixWidth(matrix))
+	kept := at.(*keptRange)
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	size := int64(len(matrix)-len(kept.matrix)) * int64(matrixWidth(matrix))
 	if size <= 0 {
 		return
 	}
@@ -1489,7 +1539,7 @@ func (f *File) keepRange(ctx *calcContext, key rangeKey, matrix [][]formulaArg) 
 		f.rangesKept.Add(-size)
 		return
 	}
-	f.rangeCache.Store(key, matrix)
+	kept.matrix = matrix
 }
 
 // rangeResolver extract value as string from given reference and range list.
@@ -1519,6 +1569,18 @@ func (f *File) rangeResolver(ctx *calcContext, cellRefs, cellRanges *list.List) 
 		prepareValueRef(cr, valueRange)
 	}
 	// extract value from ranges
+	if ctx != nil && ctx.placeOnly {
+		if cellRanges.Len() > 0 {
+			arg.Type = ArgMatrix
+		} else if cellRefs.Len() > 0 {
+			sheet = cellRefs.Back().Value.(cellRef).Sheet
+			arg.Type = ArgEmpty
+		}
+		if index, _ := f.GetSheetIndex(sheet); index == -1 {
+			err = ErrSheetNotExist{sheet}
+		}
+		return
+	}
 	if cellRanges.Len() > 0 {
 		arg.Type = ArgMatrix
 
@@ -1531,10 +1593,8 @@ func (f *File) rangeResolver(ctx *calcContext, cellRefs, cellRanges *list.List) 
 		// Detect whole column/row reference, limit to actual data range
 		if valueRange[1] == TotalRows {
 			actualMaxRow := 0
-			for _, rowData := range ws.SheetData.Row {
-				if rowData.R > actualMaxRow {
-					actualMaxRow = rowData.R
-				}
+			if n := len(ws.SheetData.Row); n > 0 { // the rows are in their places
+				actualMaxRow = max(n, ws.SheetData.Row[n-1].R)
 			}
 			if actualMaxRow > 0 && actualMaxRow < TotalRows {
 				valueRange[1] = actualMaxRow
@@ -1542,13 +1602,8 @@ func (f *File) rangeResolver(ctx *calcContext, cellRefs, cellRanges *list.List) 
 		}
 		if valueRange[3] == MaxColumns {
 			actualMaxCol := 0
-			for _, rowData := range ws.SheetData.Row {
-				for _, cell := range rowData.C {
-					col, _, err := CellNameToCoordinates(cell.R)
-					if err == nil && col > actualMaxCol {
-						actualMaxCol = col
-					}
-				}
+			for i := range ws.SheetData.Row { // the cells of a row are in their places
+				actualMaxCol = max(actualMaxCol, len(ws.SheetData.Row[i].C))
 			}
 			if actualMaxCol > 0 && actualMaxCol < MaxColumns {
 				valueRange[3] = actualMaxCol
@@ -1572,9 +1627,9 @@ func (f *File) rangeResolver(ctx *calcContext, cellRefs, cellRanges *list.List) 
 		}
 		size := max(valueRange[1]-valueRange[0]+1, 0)
 		key := rangeKey{sheet, valueRange[0], valueRange[2], valueRange[3]}
-		kept := f.keptRange(key, size)
+		from, kept := f.keptRange(key, size)
 		if size > 0 && len(kept) == size {
-			arg.Matrix = kept
+			arg.Matrix, arg.kept = kept, from
 			return
 		}
 		if ctx != nil {
@@ -1603,7 +1658,7 @@ func (f *File) rangeResolver(ctx *calcContext, cellRefs, cellRanges *list.List) 
 				}
 			}
 		}
-		kept = f.keptRange(key, size) // those formulas may have asked for more of it
+		_, kept = f.keptRange(key, size) // those formulas may have asked for more of it
 		arg.Matrix = append(make([][]formulaArg, 0, size), kept...)
 		// the rows with nothing in them are one, shared: a sheet with a cell
 		// at its end has a million
@@ -2810,11 +2865,14 @@ func (fn *formulaFuncs) dec2x(name string, argsList *list.List) formulaArg {
 		return newErrorFormulaArg(formulaErrorNUM, formulaErrorNUM)
 	}
 	n := int64(decimal.Number)
-	binary := strconv.FormatUint(*(*uint64)(unsafe.Pointer(&n)), base) // #nosec G103 -- the bits of an integer of its own
+	binary := strconv.FormatUint(uint64(n), base) // #nosec G115 -- a negative number is wanted as its two's complement bits
 	if argsList.Len() == 2 {
 		places := argsList.Back().Value.(formulaArg).ToNumber()
 		if places.Type != ArgNumber {
 			return newErrorFormulaArg(formulaErrorVALUE, places.Error)
+		}
+		if n < 0 { // always ten digits, whatever the places
+			return newStringFormulaArg(strings.ToUpper(binary[len(binary)-10:]))
 		}
 		binaryPlaces := len(binary)
 		if places.Number < 0 || places.Number > 10 || binaryPlaces > int(places.Number) {
@@ -2822,7 +2880,7 @@ func (fn *formulaFuncs) dec2x(name string, argsList *list.List) formulaArg {
 		}
 		return newStringFormulaArg(strings.ToUpper(fmt.Sprintf("%s%s", strings.Repeat("0", int(places.Number)-binaryPlaces), binary)))
 	}
-	if decimal.Number < 0 && len(binary) > 10 {
+	if n < 0 {
 		return newStringFormulaArg(strings.ToUpper(binary[len(binary)-10:]))
 	}
 	return newStringFormulaArg(strings.ToUpper(binary))
@@ -14875,7 +14933,8 @@ func (fn *formulaFuncs) COLUMN(argsList *list.List) formulaArg {
 	}
 	if argsList.Len() == 1 {
 		if argsList.Front().Value.(formulaArg).cellRanges != nil && argsList.Front().Value.(formulaArg).cellRanges.Len() > 0 {
-			return newNumberFormulaArg(float64(argsList.Front().Value.(formulaArg).cellRanges.Front().Value.(cellRange).From.Col))
+			cr := argsList.Front().Value.(formulaArg).cellRanges.Front().Value.(cellRange)
+			return newNumberFormulaArg(float64(min(cr.From.Col, cr.To.Col)))
 		}
 		if argsList.Front().Value.(formulaArg).cellRefs != nil && argsList.Front().Value.(formulaArg).cellRefs.Len() > 0 {
 			return newNumberFormulaArg(float64(argsList.Front().Value.(formulaArg).cellRefs.Front().Value.(cellRef).Col))
@@ -14898,12 +14957,11 @@ func calcColsRowsMinMax(cols bool, argsList *list.List) (minVal, maxVal int) {
 	if argsList.Front().Value.(formulaArg).cellRanges != nil && argsList.Front().Value.(formulaArg).cellRanges.Len() > 0 {
 		crs := argsList.Front().Value.(formulaArg).cellRanges
 		for cr := crs.Front(); cr != nil; cr = cr.Next() {
-			if minVal == 0 {
-				minVal = getVal(cols, cr.Value.(cellRange).From)
+			from, to := getVal(cols, cr.Value.(cellRange).From), getVal(cols, cr.Value.(cellRange).To)
+			if from = min(from, to); minVal == 0 || from < minVal { // A5:A1 is A1:A5
+				minVal = from
 			}
-			if maxVal < getVal(cols, cr.Value.(cellRange).To) {
-				maxVal = getVal(cols, cr.Value.(cellRange).To)
-			}
+			maxVal = max(maxVal, from, to, getVal(cols, cr.Value.(cellRange).From))
 		}
 	}
 	if argsList.Front().Value.(formulaArg).cellRefs != nil && argsList.Front().Value.(formulaArg).cellRefs.Len() > 0 {
@@ -14928,10 +14986,10 @@ func (fn *formulaFuncs) COLUMNS(argsList *list.List) formulaArg {
 	if argsList.Len() != 1 {
 		return newErrorFormulaArg(formulaErrorVALUE, "COLUMNS requires 1 argument")
 	}
-	minVal, maxVal := calcColsRowsMinMax(true, argsList)
-	if maxVal == MaxColumns {
-		return newNumberFormulaArg(float64(MaxColumns))
+	if arg := argsList.Front().Value.(formulaArg); arg.cellRanges == nil && (arg.Type == ArgMatrix || arg.Type == ArgList) { // of an array
+		return newNumberFormulaArg(float64(max(matrixWidth(asMatrix(arg).Matrix), 1)))
 	}
+	minVal, maxVal := calcColsRowsMinMax(true, argsList)
 	result := maxVal - minVal + 1
 	if maxVal == minVal {
 		if minVal == 0 {
@@ -15089,14 +15147,16 @@ func (fn *formulaFuncs) MATCH(argsList *list.List) formulaArg {
 		if len(lookupArrayArg.Matrix) != 1 && len(lookupArrayArg.Matrix[0]) != 1 {
 			return newErrorFormulaArg(formulaErrorNA, lookupArrayErr)
 		}
-		lookupArray = lookupLine(lookupArrayArg, false)
+		if matchType != 0 {
+			lookupArray = lookupLine(lookupArrayArg, false)
+		}
 	default:
 		return newErrorFormulaArg(formulaErrorNA, lookupArrayErr)
 	}
 	value, at := emptyAs(argsList.Front().Value.(formulaArg), newNumberFormulaArg(0)), -1
 	switch matchType {
 	case 0:
-		at = lookupExact(value, lookupArray, true, false)
+		at = lookupInLine(value, lookupArrayArg, true, false)
 	case 1:
 		at = lookupSorted(value, lookupArray)
 	default: // from the largest down
@@ -15163,11 +15223,11 @@ func (fn *formulaFuncs) VLOOKUP(argsList *list.List) formulaArg {
 	if len(tableArray.Matrix) == 0 {
 		return newErrorFormulaArg(formulaErrorNA, "VLOOKUP no result found")
 	}
-	line, matchIdx := lookupColumn(tableArray.Matrix, 0), -1
+	matchIdx := -1
 	if matchMode.Number == matchModeWildcard {
-		matchIdx = lookupExact(lookupValue, line, true, false)
+		matchIdx = lookupInColumn(lookupValue, tableArray, true, false)
 	} else {
-		matchIdx = lookupSorted(lookupValue, line)
+		matchIdx = lookupSorted(lookupValue, columnLine(tableArray, 0))
 	}
 	if matchIdx == -1 {
 		return newErrorFormulaArg(formulaErrorNA, "VLOOKUP no result found")
@@ -15283,6 +15343,13 @@ func (fn *formulaFuncs) prepareXlookupArgs(argsList *list.List) formulaArg {
 func (fn *formulaFuncs) xlookup(lookupRows, lookupCols, returnArrayRows, returnArrayCols, matchIdx int,
 	condition1, condition2, condition3, condition4 bool, returnArray formulaArg,
 ) formulaArg {
+	if condition4 && returnArrayRows == lookupRows { // of all the rows, one
+		array := newMatrixFormulaArg([][]formulaArg{slices.Clone(returnArray.Matrix[matchIdx])})
+		if len(array.Matrix[0]) == 1 {
+			return array.Matrix[0][0]
+		}
+		return array
+	}
 	var result [][]formulaArg
 	for rowIdx, row := range returnArray.Matrix {
 		for colIdx, cell := range row {
@@ -15345,15 +15412,16 @@ func (fn *formulaFuncs) XLOOKUP(argsList *list.List) formulaArg {
 	if lookupRows != 1 && lookupCols != 1 {
 		return newErrorFormulaArg(formulaErrorVALUE, formulaErrorVALUE)
 	}
-	line, matchIdx := lookupLine(lookupArray, false), -1
-	if matchMode.Number == 1 || matchMode.Number == -1 {
+	matchIdx := -1
+	if exact := matchMode.Number == matchModeExact || matchMode.Number == matchModeWildcard; exact && lookupValue.Type != ArgEmpty &&
+		(searchMode.Number == searchModeLinear || searchMode.Number == searchModeReverseLinear) {
+		matchIdx = lookupInLine(lookupValue, lookupArray, matchMode.Number == matchModeWildcard, searchMode.Number == searchModeReverseLinear)
+	} else if line := lookupLine(lookupArray, false); !exact {
 		matchIdx = lookupNearest(lookupValue, line, matchMode.Number < 0, searchMode.Number < 0)
 	} else if lookupValue.Type == ArgEmpty { // the first empty cell
 		matchIdx = slices.IndexFunc(line, func(v *formulaArg) bool { return v.Type == ArgEmpty })
-	} else if searchMode.Number == searchModeAscBinary || searchMode.Number == searchModeDescBinary {
-		matchIdx = lookupHalves(lookupValue, line, searchMode.Number == searchModeDescBinary)
 	} else {
-		matchIdx = lookupExact(lookupValue, line, matchMode.Number == matchModeWildcard, searchMode.Number == searchModeReverseLinear)
+		matchIdx = lookupHalves(lookupValue, line, searchMode.Number == searchModeDescBinary)
 	}
 	if matchIdx == -1 {
 		return ifNotFond
@@ -15526,7 +15594,8 @@ func (fn *formulaFuncs) ROW(argsList *list.List) formulaArg {
 	}
 	if argsList.Len() == 1 {
 		if argsList.Front().Value.(formulaArg).cellRanges != nil && argsList.Front().Value.(formulaArg).cellRanges.Len() > 0 {
-			return newNumberFormulaArg(float64(argsList.Front().Value.(formulaArg).cellRanges.Front().Value.(cellRange).From.Row))
+			cr := argsList.Front().Value.(formulaArg).cellRanges.Front().Value.(cellRange)
+			return newNumberFormulaArg(float64(min(cr.From.Row, cr.To.Row)))
 		}
 		if argsList.Front().Value.(formulaArg).cellRefs != nil && argsList.Front().Value.(formulaArg).cellRefs.Len() > 0 {
 			return newNumberFormulaArg(float64(argsList.Front().Value.(formulaArg).cellRefs.Front().Value.(cellRef).Row))
@@ -15545,10 +15614,10 @@ func (fn *formulaFuncs) ROWS(argsList *list.List) formulaArg {
 	if argsList.Len() != 1 {
 		return newErrorFormulaArg(formulaErrorVALUE, "ROWS requires 1 argument")
 	}
-	minVal, maxVal := calcColsRowsMinMax(false, argsList)
-	if maxVal == TotalRows {
-		return newNumberFormulaArg(TotalRows)
+	if arg := argsList.Front().Value.(formulaArg); arg.cellRanges == nil && (arg.Type == ArgMatrix || arg.Type == ArgList) { // of an array
+		return newNumberFormulaArg(float64(max(len(asMatrix(arg).Matrix), 1)))
 	}
+	minVal, maxVal := calcColsRowsMinMax(false, argsList)
 	result := maxVal - minVal + 1
 	if maxVal == minVal {
 		if minVal == 0 {

@@ -12,6 +12,7 @@ package spreadsheets
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"regexp"
 	"strconv"
@@ -24,13 +25,18 @@ import (
 // cell, and those that need it, are left as they were.
 var ErrFormulaUnknown = errors.New("the formula cannot be calculated here")
 
+// ErrFormulaCircular is of a formula that needs its own result, by itself or
+// by way of others, and of those that need such a one. It is an
+// ErrFormulaUnknown too.
+var ErrFormulaCircular = fmt.Errorf("%w: it, or a cell it needs, needs its own result", ErrFormulaUnknown)
+
 // FormulaIssue is a formula whose result is not the one in the file, or
 // that cannot be worked out.
 type FormulaIssue struct {
 	Sheet, Cell, Formula string
 	// Stored is the result in the file, Calculated the one worked out here
 	Stored, Calculated string
-	// Err is ErrFormulaUnknown when there is none
+	// Err is ErrFormulaUnknown when there is none, or ErrFormulaCircular
 	Err error
 }
 
@@ -38,6 +44,7 @@ type FormulaIssue struct {
 const (
 	metUnknown  uint8 = 1 << iota // what this package does not know
 	metVolatile                   // the time, or chance: another result each time
+	metCircular                   // a cell that needs its own result
 )
 
 // volatileFormula gives another result each time it is worked out.
@@ -54,7 +61,7 @@ func (f *File) CheckFormulas(ctx context.Context) ([]FormulaIssue, error) {
 	err := f.eachFormula(ctx, func(c *xlsxC, issue FormulaIssue, result formulaArg, met uint8) {
 		switch {
 		case met&metUnknown != 0:
-			issue.Calculated, issue.Err = "", ErrFormulaUnknown
+			issue.Calculated, issue.Err = "", whyUnknown(met)
 		case met&metVolatile != 0 || c.V == "" && c.T != "str" || sameResult(c, result):
 			return
 		}
@@ -72,7 +79,7 @@ func (f *File) Recalculate(ctx context.Context) ([]FormulaIssue, error) {
 	f.clearCalcCache()
 	err := f.eachFormula(ctx, func(c *xlsxC, issue FormulaIssue, result formulaArg, met uint8) {
 		if met&metUnknown != 0 {
-			issue.Calculated, issue.Err = "", ErrFormulaUnknown
+			issue.Calculated, issue.Err = "", whyUnknown(met)
 			issues = append(issues, issue)
 			return
 		}
@@ -80,6 +87,13 @@ func (f *File) Recalculate(ctx context.Context) ([]FormulaIssue, error) {
 		c.IS = nil
 	})
 	return issues, err
+}
+
+func whyUnknown(met uint8) error {
+	if met&metCircular != 0 {
+		return ErrFormulaCircular
+	}
+	return ErrFormulaUnknown
 }
 
 // eachFormula calls fn with each cell that has a formula and its result.
@@ -119,7 +133,7 @@ func (f *File) eachFormula(ctx context.Context, fn func(*xlsxC, FormulaIssue, fo
 					}
 					continue
 				}
-				result, met, err := f.workedOut(ctx, sheet, c.R)
+				result, met, err := f.workedOut(ctx, sheet, c.R, formula)
 				if err != nil {
 					return err
 				}
@@ -145,13 +159,13 @@ func (f *File) loadStringItems(ctx context.Context) error {
 
 // workedOut is a cell's result, whatever the cells it waits for: too many,
 // one each waiting for the next, those furthest are worked out first.
-func (f *File) workedOut(ctx context.Context, sheet, cell string) (formulaArg, uint8, error) {
+func (f *File) workedOut(ctx context.Context, sheet, cell, formula string) (formulaArg, uint8, error) {
 	first := [2]string{sheet, cell}
 	deadline := time.Now().Add(maxCalcTime)
 	if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
 		deadline = end
 	}
-	seen := map[[2]string]bool{first: true}
+	seen, most := map[[2]string]bool{first: true}, calcDepthAtOnce
 	for waiting := [][2]string{first}; ; {
 		if err := ended(ctx); err != nil {
 			return formulaArg{}, 0, err
@@ -160,7 +174,10 @@ func (f *File) workedOut(ctx context.Context, sheet, cell string) (formulaArg, u
 			return formulaArg{}, metUnknown, nil
 		}
 		at := waiting[len(waiting)-1]
-		calc := &calcContext{until: deadline}
+		calc := &calcContext{until: deadline, most: most}
+		if at == first {
+			calc.formula = formula
+		}
 		result, _ := f.cellResolver(calc, at[0], at[1])
 		if err := ended(ctx); err != nil {
 			return formulaArg{}, 0, err
@@ -168,6 +185,10 @@ func (f *File) workedOut(ctx context.Context, sheet, cell string) (formulaArg, u
 		if calc.tooDeep && calc.deepAt[1] != "" && calc.deepAt != at && !seen[calc.deepAt] && len(waiting) < TotalRows {
 			seen[calc.deepAt] = true
 			waiting = append(waiting, calc.deepAt)
+			continue
+		}
+		if calc.tooDeep && most < maxCalcDepth { // not by parts: names in names, or round and round
+			most = maxCalcDepth
 			continue
 		}
 		if waiting = waiting[:len(waiting)-1]; len(waiting) == 0 || calc.tooDeep {
@@ -198,7 +219,7 @@ func storedResult(v formulaArg) (value, kind string) {
 	case ArgError:
 		return v.String, "e"
 	case ArgString:
-		return v.String, "str"
+		return bstrMarshal(v.String), "str"
 	}
 	return "0", ""
 }

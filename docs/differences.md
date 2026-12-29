@@ -81,10 +81,28 @@ In the examples, rows 1 to 3 have A = Rossi, Bianchi, rossi; B = 10, 20, 30; C =
 
 In a formula not entered as an array's, `=B1:B3+1` is of the cell in the formula's row, as in Excel, and `#VALUE!` when there is none. It was the first cell. `SUMPRODUCT` and the like take ranges whole; `IF` and `IFERROR` inside them do so only in an array formula.
 
+## Tables and names
+
+`Table1`, `Table1[Price]`, `Table1[[#All],[Price]:[Quantity]]`, `Table1[@Price]` and the like are worked out. They were an error. `SetCellFormula` writes `Table1[@Price]` as files have it, `Table1[[#This Row],[Price]]`.
+
+A column whose head gets another text keeps its total, its formula and its filter, and the formulas follow the new name when the file is saved.
+
 ## Behaviour
+
+- **A sheet renamed** is renamed in formulas, rules, lists, links, charts and pivot tables too. They kept the old name, and gave `#REF!`.
 
 - **A cell inside an array formula cannot be set alone**: `SetCellValue` and `SetCellFormula` return an error, as Excel does. The array's first cell changes all of it, and the values of the others go. Before, the value was lost.
 - **Rows and columns taken out**: a reference to one of them is `#REF!`, as in Excel. `A1+A2` became `A1+A1`.
+- **A reference pushed off the sheet** by rows or columns put in is `#REF!`. The whole insertion was an error.
+- **`SetSheetName`** returns an error when the sheet is not there, or the name is another sheet's. It did nothing.
+- **A sheet deleted** takes its tables, comments, drawings and charts with it, and references to it become `#REF!`.
+- **`Save` and `SaveAs`** write a new file and put it in place of the old one when it is whole.
+- **A text written over or taken out** is no more in the saved file. It stayed among the shared strings. A pivot table keeps its own copy of the values, as in Excel, until it is refreshed there.
+- **`ROWS(A$1:A1)` in A1**, and the like, is a number: where a cell is does not ask what is in it. It was a circular formula.
+- **`SetCellRichText`** on a cell with a formula takes its place. The formula stayed.
+- **An encrypted file that was changed** is `ErrWorkbookTampered`.
+- **Two tables over the same cells** are `ErrTableOverlap`.
+- **`GetRows` and `GetCols`** return an error when cells cannot be read. They gave the rows before, or none.
 - **Rows and columns inside an array formula** cannot be put in or taken out: an error, as in Excel.
 - **A row duplicated** has its formulas go with it: `=A2*$C$1` of row 2 is `=A5*$C$1` in row 5.
 - **A shared formula** stays in its other cells when its first one changes. They lost it, and kept the last value.
@@ -98,7 +116,8 @@ In a formula not entered as an array's, `=B1:B3+1` is of the cell in the formula
 
 | | Before | Here |
 |---|---|---|
-| Cells, names and functions each waiting for the next | none: the program ends | 50000, an error |
+| Cells each waiting for the next | none: the program ends | as many as there are, by parts |
+| Names and functions one inside the other, in a cell | none: the program ends | 50000, an error |
 | Time of one result | none | 10 seconds, an error |
 | Cells of a range or an array | none | about a million, an error |
 | Functions inside functions | none | 256 (Excel's is 64) |

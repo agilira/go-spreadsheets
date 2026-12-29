@@ -210,23 +210,65 @@ func (fn *formulaFuncs) matching(pairs []formulaArg, each func(r, c int)) (more 
 		rows, cols = max(rows, len(a.matrix)), max(cols, matrixWidth(a.matrix))
 		blank = blank && c.answers(newEmptyFormulaArg())
 	}
+	try := func(r, c int) {
+		for i := range asked {
+			if !asked[i].answers(areas[i].at(r, c)) {
+				return
+			}
+		}
+		each(r, c)
+	}
+	if few, ok := fewestRows(pairs, asked, cols); ok {
+		for _, r := range few {
+			try(r, 0)
+		}
+		return 0, formulaArg{} // no empty cell is one of them
+	}
 	for r := range rows {
 		for c := range cols {
-			all := true
-			for i := range asked {
-				if all = asked[i].answers(areas[i].at(r, c)); !all {
-					break
-				}
-			}
-			if all {
-				each(r, c)
-			}
+			try(r, c)
 		}
 	}
 	if blank && len(areas) > 0 {
 		more = float64(areas[0].rows)*float64(areas[0].cols) - float64(rows)*float64(cols)
 	}
 	return more, formulaArg{}
+}
+
+// fewestRows are the rows of the one column, the index of a range kept
+// says, that may answer all of the criteria: those of the one with fewest.
+func fewestRows(pairs []formulaArg, asked []criterion, cols int) (few []int, ok bool) {
+	if cols != 1 {
+		return nil, false
+	}
+	for i := range asked {
+		if !asked[i].ofValue() {
+			continue
+		}
+		indexed(pairs[2*i], 0, func(c *keptColumn) {
+			found, count := c.equal(asked[i].value, asked[i].answers), 0
+			for _, s := range found {
+				count += s.before(len(pairs[2*i].Matrix))
+			}
+			if !ok || count < len(few) {
+				few, ok = rowsOf(found, len(pairs[2*i].Matrix)), true
+			}
+		})
+	}
+	return few, ok
+}
+
+// countOf is how many cells of a column answer a criterion, by its index.
+func countOf(pairs []formulaArg, asked *criterion) (count int, ok bool) {
+	if len(pairs) != 2 || matrixWidth(pairs[0].Matrix) != 1 || !asked.ofValue() {
+		return 0, false
+	}
+	ok = indexed(pairs[0], 0, func(c *keptColumn) {
+		for _, s := range c.equal(asked.value, asked.answers) {
+			count += s.before(len(pairs[0].Matrix))
+		}
+	})
+	return count, ok
 }
 
 func argsOf(in *list.List) []formulaArg {
@@ -239,6 +281,13 @@ func argsOf(in *list.List) []formulaArg {
 
 // countMatching is COUNTIF and COUNTIFS.
 func (fn *formulaFuncs) countMatching(pairs []formulaArg) formulaArg {
+	if len(pairs) == 2 && pairs[0].kept != nil {
+		if asked, failed := fn.newCriterion(pairs[1]); failed.Type != ArgError {
+			if count, ok := countOf(pairs, &asked); ok {
+				return newNumberFormulaArg(float64(count))
+			}
+		}
+	}
 	count := 0
 	more, failed := fn.matching(pairs, func(int, int) { count++ })
 	if failed.Type == ArgError {

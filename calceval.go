@@ -33,12 +33,11 @@ const (
 	// grows with a file's content ends the program, and no recover stops
 	// it (audit 29/12: at some 150000).
 	maxCalcDepth = 50000
-	// maxCalcTime bounds the working out of a cell, with all it needs.
-	maxCalcTime = 10 * time.Second
+	// calcDepthAtOnce is how deep Recalculate goes at once: a longer way is
+	// made by parts, from its end, with a tenth of the memory.
+	calcDepthAtOnce = 5000
 	// maxCalcText bounds the text of all the results held.
 	maxCalcText = 1 << 28
-	// maxLiveCells bounds the cells of the ranges and arrays held at once.
-	maxLiveCells = 1 << 22
 	// maxArrayCells bounds the cells of a range or of an array made.
 	maxArrayCells = 1 << 20
 )
@@ -51,6 +50,22 @@ var (
 	errTextSize  = errors.New("the text is longer than a cell holds")
 	errArrayPart = errors.New("the cell is part of an array formula: change the array's first cell")
 )
+
+// These are less for the tests that go as far as they allow.
+var (
+	// maxCalcTime bounds the working out of a cell, with all it needs.
+	maxCalcTime = 10 * time.Second
+	// maxLiveCells bounds the cells of the ranges and arrays held at once.
+	maxLiveCells = 1 << 22
+)
+
+// deepest is how much may wait for something else here.
+func (ctx *calcContext) deepest() int {
+	if ctx.most > 0 {
+		return ctx.most
+	}
+	return maxCalcDepth
+}
 
 // stop says maxCalcDepth was met at that cell.
 func (ctx *calcContext) stop(sheet, cell string) {
@@ -107,7 +122,9 @@ func numberText(n float64) string {
 // compareNumbers orders two numbers by the 15 digits Excel looks at:
 // 0.1+0.2 is 0.3.
 func compareNumbers(a, b float64) int {
-	if a == b || math.Abs(a-b) <= 5e-16*max(math.Abs(a), math.Abs(b)) || numberText(a) == numberText(b) {
+	// 15 digits that are the same are no further from each other than 1e-14
+	apart, size := math.Abs(a-b), max(math.Abs(a), math.Abs(b))
+	if a == b || apart <= 5e-16*size || !(apart > 2e-14*size) && numberText(a) == numberText(b) {
 		return 0
 	}
 	if a < b {
@@ -159,9 +176,12 @@ type formulaParser struct {
 // parseFormula reads the formula's tree.
 func parseFormula(formula string) (*formulaNode, error) {
 	ps := efp.ExcelParser()
-	tokens := ps.Parse(formula)
+	tokens := ps.Parse(foldTables(joinColumns(sheetOnce(formula))))
 	if tokens == nil {
 		return nil, nil
+	}
+	for i := range tokens {
+		tokens[i].TValue = unfoldTables.Replace(tokens[i].TValue)
 	}
 	p := formulaParser{tokens: tokens}
 	node, err := p.expression(1)
@@ -402,8 +422,8 @@ func (f *File) arrayFormula(sheet, cell string) (array bool, at [2]int) {
 	return array, at
 }
 
-// placeInFormula asks for the cell the formula is in: ROW().
-var placeInFormula = regexp.MustCompile(`(?i)\b(ROW|COLUMN|CELL)\(`)
+// placeInFormula asks for the cell the formula is in: ROW(), not ROW(A1).
+var placeInFormula = regexp.MustCompile(`(?i)\b(ROW\(\s*\)|COLUMN\(\s*\)|CELL\()`)
 
 // arrayDone is an array formula worked out, for all its cells.
 type arrayDone struct {
@@ -475,7 +495,7 @@ func (f *File) arrayExtent(sheet, first string) (rows, cols int, spreads bool) {
 
 // eval is the value of a part of the formula, a range as it is.
 func (e formulaEval) eval(n *formulaNode) formulaArg {
-	if e.ctx.depth++; e.ctx.depth > maxCalcDepth {
+	if e.ctx.depth++; e.ctx.depth > e.ctx.deepest() {
 		e.ctx.depth--
 		e.ctx.stop(e.sheet, e.cell)
 		return newErrorFormulaArg(formulaErrorNUM, errCalcDepth.Error())
@@ -613,6 +633,7 @@ func (e formulaEval) reference(text string) formulaArg {
 		e.ctx.values = map[string]formulaArg{}
 	}
 	e.ctx.values[key] = newErrorFormulaArg(formulaErrorNUM, "the name "+text+" refers to itself")
+	e.ctx.placeOnly = false
 	node, err := parseFormula(refTo)
 	if err != nil || node == nil {
 		e.ctx.met |= metUnknown
@@ -639,8 +660,11 @@ func (e formulaEval) refTo(text string) string {
 }
 
 func (e formulaEval) cells(text string) formulaArg {
+	if v, ok := e.structured(text); ok {
+		return v
+	}
 	arg, err := e.f.parseReference(e.ctx, e.sheet, text)
-	if err != nil && (strings.ContainsAny(text, "[:") || errors.Is(err, errArraySize) || e.f.calcBook().tables[strings.ToLower(text)]) {
+	if err != nil && (strings.ContainsAny(text, "[:") || errors.Is(err, errArraySize)) {
 		e.ctx.met |= metUnknown // a table's, another file's; a name none has is #NAME? in Excel too
 	}
 	switch {
@@ -732,6 +756,7 @@ func (e formulaEval) eachRow(args []formulaArg, once bool, fn func([]formulaArg)
 		}
 	}
 	out := make([][]formulaArg, rows)
+	var free []formulaArg // the rows are made some at a time: one by one, a million weigh more
 	for r := range out {
 		if e.ctx.spent() {
 			return newErrorFormulaArg(formulaErrorNUM, errCalcTime.Error())
@@ -740,7 +765,10 @@ func (e formulaEval) eachRow(args []formulaArg, once bool, fn func([]formulaArg)
 			out[r] = out[r-1]
 			continue
 		}
-		out[r] = make([]formulaArg, cols)
+		if len(free) < cols {
+			free = make([]formulaArg, max(1, min(rows-r, 512/cols))*cols)
+		}
+		out[r], free = free[:cols:cols], free[cols:]
 		for c := range out[r] {
 			for i, arg := range args {
 				at[i] = placeOf(arg, r, c)
@@ -954,7 +982,11 @@ func (e formulaEval) function(n *formulaNode) formulaArg {
 	for i, a := range n.args {
 		in := e
 		in.array = e.array || arrayFunctions[name] || name == "INDEX" && i == 0
+		if a.kind == nodeReference && placeOnlyFunctions[name] { // =ROWS(A$1:A1), in A1
+			e.ctx.placeOnly = true
+		}
 		args[i] = in.eval(a)
+		e.ctx.placeOnly = false
 		if a.kind == nodeMissing && (numericFunctions[name] || logicalFunctions[name]) {
 			args[i] = newNumberFormulaArg(0) // MIN(A1:A3,)
 		}
@@ -1631,6 +1663,9 @@ var (
 	// placeFunctions ask where a cell is, not what is in it.
 	placeFunctions = names(`ROW ROWS COLUMN COLUMNS OFFSET FORMULATEXT CELL SHEET SHEETS ANCHORARRAY SUMIF SUMIFS AVERAGEIF
 		AVERAGEIFS MAXIFS MINIFS`)
+	// placeOnlyFunctions never look at what is there: they may be of the
+	// very cell they are in.
+	placeOnlyFunctions = names(`ROW ROWS COLUMN COLUMNS ISREF SHEET ISFORMULA FORMULATEXT`)
 	// lookupFunctions give a cell, which may be empty.
 	lookupFunctions = names(`INDEX VLOOKUP HLOOKUP LOOKUP XLOOKUP INDIRECT ANCHORARRAY T N`)
 	// totalFunctions fail when one of the cells they take has an error.

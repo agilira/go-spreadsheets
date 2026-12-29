@@ -16,6 +16,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -31,6 +32,9 @@ import (
 // File define a populated spreadsheet file struct.
 type File struct {
 	mu               sync.Mutex
+	readMu           sync.Mutex  // held while a part that all sheets share is read
+	textsLost        atomic.Bool // a cell with a shared text was changed or taken out
+	chainMu          sync.Mutex  // held while cells leave the calculation chain
 	checked          sync.Map
 	formulaChecked   bool
 	cellMet          sync.Map // what each cell worked out met (calcContext.met)
@@ -38,6 +42,7 @@ type File struct {
 	options          *Options
 	sharedStringEnds []int64 // where each shared string ends in sharedStringTemp
 	sharedStringsMap map[string]int
+	richTexts        *richTexts // the shared texts with a format
 	sharedStringTemp *os.File
 	sheetMap         map[string]string
 	streams          map[string]*StreamWriter
@@ -49,7 +54,7 @@ type File struct {
 	arrayCache       sync.Map                 // the array formulas worked out (arrayDone)
 	calcNames        atomic.Pointer[calcBook] // what formulas ask of the workbook
 	calcText         atomic.Int64             // the text of the results held
-	rangeCache       sync.Map                 // the ranges asked for twice, with their values
+	rangeCache       sync.Map                 // the ranges asked for twice, with their values (*keptRange)
 	rangesKept       atomic.Int64             // their cells
 	growth           *rangeGrowth             // the ranges that take in the rows put in (InsertRowsLike)
 	dataTables       bool                     // a worksheet has what-if tables
@@ -222,6 +227,9 @@ func openReaderAt(r io.ReaderAt, size int64, opts ...Options) (_ *File, failed e
 	if bytes.Equal(header, oleIdentifier) {
 		b, _ := io.ReadAll(io.NewSectionReader(r, 0, size))
 		b, err := Decrypt(b, f.options)
+		if errors.Is(err, ErrWorkbookTampered) {
+			return nil, err
+		}
 		if err != nil {
 			return nil, ErrWorkbookFileFormat
 		}
@@ -324,7 +332,6 @@ func (f *File) workSheetReader(sheet string) (ws *xlsxWorksheet, err error) {
 			return
 		}
 	}
-	ws = new(xlsxWorksheet)
 	data := f.readBytes(name)
 	if attrs, ok := f.xmlAttr.Load(name); !ok {
 		d := f.xmlNewDecoder(bytes.NewReader(namespaceStrictToTransitional(data)))
@@ -334,11 +341,9 @@ func (f *File) workSheetReader(sheet string) (ws *xlsxWorksheet, err error) {
 		attrs = append(attrs.([]xml.Attr), getRootElement(d)...)
 		f.xmlAttr.Store(name, attrs)
 	}
-	if err = f.xmlNewDecoder(bytes.NewReader(namespaceStrictToTransitional(data))).
-		Decode(ws); err != nil && err != io.EOF {
+	if ws, err = f.decodeSheet(data); err != nil {
 		return
 	}
-	err = nil
 	if _, ok = f.checked.Load(name); !ok {
 		if err = ws.checkSheet(); err != nil {
 			return
@@ -458,24 +463,22 @@ func (ws *xlsxWorksheet) checkSheetR0(sheetData *xlsxSheetData, rowData *xlsxRow
 
 // setRels provides a function to set relationships by given relationship ID,
 // XML path, relationship type, target and target mode.
-func (f *File) setRels(rID, relPath, relType, target, targetMode string) int {
+func (f *File) setRels(rID, relPath, relType, target, targetMode string) string {
 	rels, _ := f.relsReader(relPath)
-	if rels == nil || rID == "" {
-		return f.addRels(relPath, relType, target, targetMode)
-	}
-	rels.mu.Lock()
-	defer rels.mu.Unlock()
-	var ID int
-	for i, rel := range rels.Relationships {
-		if rel.ID == rID {
-			rels.Relationships[i].Type = relType
-			rels.Relationships[i].Target = target
-			rels.Relationships[i].TargetMode = targetMode
-			ID, _ = strconv.Atoi(strings.TrimPrefix(rID, "rId"))
-			break
+	if rels != nil && rID != "" {
+		rels.mu.Lock()
+		for i, rel := range rels.Relationships {
+			if rel.ID == rID { // not all programs call them rId1, rId2
+				rels.Relationships[i].Type = relType
+				rels.Relationships[i].Target = target
+				rels.Relationships[i].TargetMode = targetMode
+				rels.mu.Unlock()
+				return rID
+			}
 		}
+		rels.mu.Unlock()
 	}
-	return ID
+	return "rId" + strconv.Itoa(f.addRels(relPath, relType, target, targetMode))
 }
 
 // addRels provides a function to add relationships by given XML path,
@@ -491,20 +494,16 @@ func (f *File) addRels(relPath, relType, target, targetMode string) int {
 	}
 	rels.mu.Lock()
 	defer rels.mu.Unlock()
-	var rID int
-	for idx, rel := range rels.Relationships {
-		ID, _ := strconv.Atoi(strings.TrimPrefix(rel.ID, "rId"))
-		if ID > rID {
-			rID = ID
-		}
-		if relType == rel.Type {
-			if partName, ok := uniqPart[rel.Type]; ok {
+	if partName, ok := uniqPart[relType]; ok {
+		for idx, rel := range rels.Relationships {
+			if relType == rel.Type {
 				rels.Relationships[idx].Target = partName
-				return rID
+				ID, _ := strconv.Atoi(strings.TrimPrefix(rel.ID, "rId"))
+				return ID
 			}
 		}
 	}
-	rID++
+	rID := rels.newRelationID()
 	var ID bytes.Buffer
 	ID.WriteString("rId")
 	ID.WriteString(strconv.Itoa(rID))

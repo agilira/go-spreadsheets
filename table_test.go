@@ -83,7 +83,7 @@ func TestAddTable(t *testing.T) {
 	assert.NoError(t, f.AddTable("Sheet1", &Table{Range: "A1:B2"}))
 	// Test add table with workbook with unsupported charset single cells parts
 	f.Pkg.Store("xl/tables/tableSingleCells1.xml", MacintoshCyrillicCharset)
-	assert.NoError(t, f.AddTable("Sheet1", &Table{Range: "A1:B2"}))
+	assert.NoError(t, f.AddTable("Sheet1", &Table{Range: "D1:E2"}))
 	assert.NoError(t, f.Close())
 }
 
@@ -150,7 +150,8 @@ func TestDeleteTable(t *testing.T) {
 
 func TestSetTableColumns(t *testing.T) {
 	f := NewFile()
-	assert.Equal(t, newCoordinatesToCellNameError(1, 0), f.setTableColumns("Sheet1", true, 1, 0, 1, nil))
+	_, err := f.setTableColumns("Sheet1", true, 1, 0, 1, nil)
+	assert.Equal(t, newCoordinatesToCellNameError(1, 0), err)
 }
 
 func TestAutoFilter(t *testing.T) {

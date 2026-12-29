@@ -177,7 +177,7 @@ func (ws *xlsxWorksheet) mergeOverlapCells() error {
 	var (
 		err      error
 		rectList [][]int
-		merged   = true
+		merged   bool
 	)
 	for _, cell := range ws.MergeCells.Cells {
 		if cell == nil {
@@ -188,6 +188,7 @@ func (ws *xlsxWorksheet) mergeOverlapCells() error {
 		}
 		rectList = append(rectList, cell.rect)
 	}
+	merged = !apart(rectList)
 	for merged {
 		merged = false
 		var mergedRectList [][]int

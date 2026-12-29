@@ -26,6 +26,8 @@ import (
 // stylesReader provides a function to get the pointer to the structure after
 // deserialization of xl/styles.xml.
 func (f *File) stylesReader() (*xlsxStyleSheet, error) {
+	f.readMu.Lock()
+	defer f.readMu.Unlock()
 	if f.Styles == nil {
 		f.Styles = new(xlsxStyleSheet)
 		if err := f.xmlNewDecoder(bytes.NewReader(namespaceStrictToTransitional(f.readXML(defaultXMLPathStyles)))).
@@ -1890,13 +1892,26 @@ func (f *File) getFontID(styleSheet *xlsxStyleSheet, style *Style) int {
 	if styleSheet.Fonts == nil || style.Font == nil {
 		return fontID
 	}
+	font := style.Font.newFont()
 	for idx, fnt := range styleSheet.Fonts.Font {
-		if reflect.DeepEqual(*fnt, *style.Font.newFont()) {
+		if sameValue(fnt.Sz, font.Sz) && sameColor(fnt.Color, font.Color) && reflect.DeepEqual(*fnt, *font) {
 			fontID = idx
 			return fontID
 		}
 	}
 	return fontID
+}
+
+// sameValue and sameColor tell apart at once what most fonts differ for.
+func sameValue(a, b *attrValFloat) bool {
+	if a == nil || b == nil || a.Val == nil || b.Val == nil {
+		return a == b || a != nil && b != nil && a.Val == b.Val
+	}
+	return *a.Val == *b.Val
+}
+
+func sameColor(a, b *xlsxColor) bool {
+	return (a == nil) == (b == nil) && (a == nil || a.RGB == b.RGB)
 }
 
 // newFontColor set font color by given styles.
@@ -2176,8 +2191,9 @@ func getBorderID(styleSheet *xlsxStyleSheet, style *Style) (borderID int) {
 	if styleSheet.Borders == nil || len(style.Border) == 0 {
 		return
 	}
+	wanted := newBorders(style)
 	for idx, border := range styleSheet.Borders.Border {
-		if reflect.DeepEqual(*border, *newBorders(style)) {
+		if reflect.DeepEqual(*border, *wanted) {
 			borderID = idx
 			return
 		}
@@ -2416,7 +2432,10 @@ func (f *File) SetCellStyle(sheet, topLeftCell, bottomRightCell string, styleID 
 	ws.prepareSheetXML(vCol, vRow)
 	ws.makeContiguousColumns(hRow, vRow, vCol)
 
-	if styleID < 0 || s.CellXfs == nil || len(s.CellXfs.Xf) <= styleID {
+	s.mu.Lock()
+	known := styleID >= 0 && s.CellXfs != nil && styleID < len(s.CellXfs.Xf)
+	s.mu.Unlock()
+	if !known {
 		return newInvalidStyleID(styleID)
 	}
 

@@ -17,9 +17,11 @@ import (
 	"encoding/xml"
 	"io"
 	"math"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -72,18 +74,69 @@ func (f *File) SaveAs(name string, opts ...Options) error {
 	if countUTF16String(name) > MaxFilePathLength {
 		return ErrMaxFilePathLength
 	}
-	f.Path = name
-	if _, ok := supportedContentTypes[strings.ToLower(filepath.Ext(f.Path))]; !ok {
+	if _, ok := supportedContentTypes[strings.ToLower(filepath.Ext(name))]; !ok {
 		return ErrWorkbookFileFormat
 	}
-	file, err := os.OpenFile(filepath.Clean(name), os.O_WRONLY|os.O_TRUNC|os.O_CREATE, 0o644) // #nosec G302 -- a document, read by who may read the folder
+	was := f.Path
+	f.Path = name                   // its extension says what is written
+	content, err := f.written(opts) // all of it, before the file there is touched
+	if err == nil {
+		err = replaceFile(filepath.Clean(name), content.Bytes())
+	}
+	if err != nil {
+		f.Path = was
+	}
+	return err
+}
+
+// replaceFile writes a file beside the one there, then puts it in its place:
+// a disk that is full, or a program that ends, leaves the one before whole.
+func replaceFile(name string, content []byte) error {
+	mode := os.FileMode(0o644) // a document, read by who may read the folder
+	if at, err := filepath.EvalSymlinks(name); err == nil {
+		name = at
+	}
+	was, err := os.Stat(name)
+	if err == nil {
+		mode = was.Mode().Perm()
+	}
+	if err == nil && (!was.Mode().IsRegular() || mode&0o200 == 0) || err != nil && !os.IsNotExist(err) {
+		return writeFile(name, os.O_TRUNC, mode, content)
+	}
+	beside := ""
+	for i := 0; i < 100; i++ {
+		beside = filepath.Join(filepath.Dir(name), "."+strconv.FormatUint(rand.Uint64(), 36)+".tmp") // #nosec G404 -- only to be another name
+		if err = writeFile(beside, os.O_EXCL, mode, content); !os.IsExist(err) {
+			break
+		}
+	}
+	if os.IsPermission(err) || os.IsNotExist(err) { // a folder where only the file can be written, or none
+		return writeFile(name, os.O_TRUNC, mode, content)
+	}
+	if err == nil && was != nil {
+		err = os.Chmod(beside, mode)
+	}
+	if err != nil {
+		_ = os.Remove(beside)
+		return err
+	}
+	if err = os.Rename(beside, name); err != nil { // held by another program
+		_ = os.Remove(beside)
+		return writeFile(name, os.O_TRUNC, mode, content)
+	}
+	return nil
+}
+
+func writeFile(name string, how int, mode os.FileMode, content []byte) error {
+	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|how, mode) // #nosec G304 -- the caller's own
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = file.Close()
-	}()
-	return f.Write(file, opts...)
+	_, err = file.Write(content)
+	if closed := file.Close(); err == nil {
+		err = closed
+	}
+	return err
 }
 
 // Close closes and cleanup the open temporary file for the spreadsheet.
@@ -115,23 +168,28 @@ func (f *File) Write(w io.Writer, opts ...Options) error {
 
 // WriteTo implements io.WriterTo to write the file.
 func (f *File) WriteTo(w io.Writer, opts ...Options) (int64, error) {
+	buf, err := f.written(opts)
+	if err != nil {
+		return 0, err
+	}
+	return buf.WriteTo(w)
+}
+
+// written is the file as it is to be saved.
+func (f *File) written(opts []Options) (*bytes.Buffer, error) {
 	for i := range opts {
 		f.options = &opts[i]
 	}
 	if len(f.Path) != 0 {
 		contentType, ok := supportedContentTypes[strings.ToLower(filepath.Ext(f.Path))]
 		if !ok {
-			return 0, ErrWorkbookFileFormat
+			return nil, ErrWorkbookFileFormat
 		}
 		if err := f.setContentTypePartProjectExtensions(contentType); err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
-	buf, err := f.WriteToBuffer()
-	if err != nil {
-		return 0, err
-	}
-	return buf.WriteTo(w)
+	return f.WriteToBuffer()
 }
 
 // WriteToBuffer provides a function to get bytes.Buffer from the saved file,
@@ -162,6 +220,8 @@ func (f *File) WriteToBuffer() (*bytes.Buffer, error) {
 // writeToZip provides a function to write to ZipWriter.
 func (f *File) writeToZip(zw ZipWriter) error {
 	f.zip64Entries = nil
+	f.nameTables() // first: it may change any part
+	f.trimTitles()
 	f.calcChainWriter()
 	f.commentsWriter()
 	f.contentTypesWriter()
@@ -172,6 +232,7 @@ func (f *File) writeToZip(zw ZipWriter) error {
 	f.workSheetWriter()
 	f.relsWriter()
 	_ = f.sharedStringsLoader()
+	f.forgetTexts()
 	f.sharedStringsWriter()
 	f.styleSheetWriter()
 	f.themeWriter()

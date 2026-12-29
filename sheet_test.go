@@ -540,7 +540,12 @@ func TestSetSheetName(t *testing.T) {
 	assert.Equal(t, "sheet1", f.GetSheetName(0))
 	// Test set sheet name with invalid source name (should not error, allows
 	// renaming sheets with non-standard names created by other applications)
+	f.WorkBook.Sheets.Sheet[0].Name = "Sheet:1"
+	f.sheetMap = map[string]string{"Sheet:1": defaultXMLPathSheet}
 	assert.NoError(t, f.SetSheetName("Sheet:1", "Sheet1"))
+	assert.Equal(t, []string{"Sheet1"}, f.GetSheetList())
+	assert.NoError(t, f.SetCellValue("Sheet1", "A1", 1))
+	assert.Equal(t, ErrSheetNotExist{"None"}, f.SetSheetName("None", "Some"))
 	_, err := f.NewSheet("Sheet 3")
 	assert.NoError(t, err)
 
