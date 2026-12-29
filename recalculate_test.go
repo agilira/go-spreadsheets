@@ -129,6 +129,18 @@ func TestRecalculateBounded(t *testing.T) {
 	assert.Less(t, time.Since(begun), 5*time.Second)
 }
 
+// lateContext is one whose time is up and that does not say so yet.
+type lateContext struct{ context.Context }
+
+func (lateContext) Deadline() (time.Time, bool) { return time.Now().Add(-time.Millisecond), true }
+
+func TestRecalculateTimeUpUnsaid(t *testing.T) {
+	f := NewFile()
+	assert.NoError(t, f.SetCellFormula("Sheet1", "A1", "1+1"))
+	_, err := f.Recalculate(lateContext{t.Context()})
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
 // A circular dependency chain longer than maxCalcDepth must terminate promptly
 // and be flagged as unknown rather than looping up to TotalRows.
 func TestRecalculateDeepCycleTerminates(t *testing.T) {

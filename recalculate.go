@@ -153,7 +153,7 @@ func (f *File) workedOut(ctx context.Context, sheet, cell string) (formulaArg, u
 	}
 	seen := map[[2]string]bool{first: true}
 	for waiting := [][2]string{first}; ; {
-		if err := ctx.Err(); err != nil {
+		if err := ended(ctx); err != nil {
 			return formulaArg{}, 0, err
 		}
 		if time.Now().After(deadline) {
@@ -162,7 +162,7 @@ func (f *File) workedOut(ctx context.Context, sheet, cell string) (formulaArg, u
 		at := waiting[len(waiting)-1]
 		calc := &calcContext{until: deadline}
 		result, _ := f.cellResolver(calc, at[0], at[1])
-		if err := ctx.Err(); err != nil {
+		if err := ended(ctx); err != nil {
 			return formulaArg{}, 0, err
 		}
 		if calc.tooDeep && calc.deepAt[1] != "" && calc.deepAt != at && !seen[calc.deepAt] && len(waiting) < TotalRows {
@@ -177,6 +177,14 @@ func (f *File) workedOut(ctx context.Context, sheet, cell string) (formulaArg, u
 			return result, calc.met, nil
 		}
 	}
+}
+
+// ended is why ctx is over. Its time may be up a moment before it says so.
+func ended(ctx context.Context) error {
+	if end, ok := ctx.Deadline(); ok && !time.Now().Before(end) {
+		return context.DeadlineExceeded
+	}
+	return ctx.Err()
 }
 
 // storedResult is a result as a cell keeps it: its value and its type.
