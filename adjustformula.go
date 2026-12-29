@@ -182,11 +182,11 @@ var adjustPart = regexp.MustCompile(`^(\$?)([A-Za-z]{1,3})?(\$?)([0-9]{1,7})?$`)
 // adjustReference is the reference text (A1, $A$1:B2, A:A, 2:3) after rows
 // or columns are put in or taken out; "#REF!" when all of it is taken out.
 // keepRelative leaves alone the parts without a $.
-func adjustReference(text string, keepRelative bool, dir adjustDirection, num, offset int) (string, error) {
+func adjustReference(text string, keepRelative bool, dir adjustDirection, num, offset int, g *rangeGrowth) (string, error) {
 	sides := strings.Split(text, ":")
 	if len(sides) > 2 { // A1:A2:A3, each on its own
 		for i, side := range sides {
-			both, err := adjustReference(side+":"+side, keepRelative, dir, num, offset)
+			both, err := adjustReference(side+":"+side, keepRelative, dir, num, offset, nil)
 			if err != nil {
 				return text, err
 			}
@@ -251,10 +251,11 @@ func adjustReference(text string, keepRelative bool, dir adjustDirection, num, o
 			}
 		}
 	default:
-		if at[from] >= num {
+		grows := to != from && dir == rows && g.grows(at[from], at[to], num, parts[from][2] == parts[to][2], parts[to][3] != "")
+		if at[from] >= num && !(grows && !g.after) {
 			at[from] += offset
 		}
-		if to != from && at[to] >= num {
+		if to != from && (at[to] >= num || grows) {
 			at[to] = min(at[to]+offset, max(limit, at[from]))
 		}
 	}

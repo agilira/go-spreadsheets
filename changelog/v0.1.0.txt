@@ -45,6 +45,8 @@ CHANGED - rows and columns
 - The cells of a shared formula keep it when its first cell changes.
 - DuplicateRow moves the formulas with the row, as Excel does.
 - Rows and columns are not put in or taken out inside an array formula.
+- Charts and comments follow their cells when rows or columns are put in or
+  taken out.
 
 CHANGED - lighter
 -----------------
@@ -69,6 +71,8 @@ FIXED - hygiene
 ADDED
 -----
 - RANK.AVG and NUMBERVALUE.
+- InsertRowsLike(sheet, row, n, like): rows as the one beside them, that the
+  totals, names, tables, filters, rules and charts beside them take in.
 - Recalculate(ctx): writes the result of every formula in the file.
 - CheckFormulas(ctx): the formulas whose result is not the one in the file.
 - Both say what they cannot calculate (ErrFormulaUnknown), and all that

@@ -1,0 +1,266 @@
+package spreadsheets
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// rangeGrowth has the ranges that end where rows are put in take them in: a
+// total stays the total of all when a row is added after the last.
+type rangeGrowth struct {
+	// after: the ranges that end at the row before the new ones grow; else
+	// those that begin at the row after them
+	after bool
+	// row is where the formula at hand is, as the rows were; 0 for one of
+	// another worksheet, of a name or of a chart
+	row int
+}
+
+// grows says whether the range of rows from-to, of an only column when
+// oneColumn, takes in the rows put in at num.
+func (g *rangeGrowth) grows(from, to, num int, oneColumn, fixed bool) bool {
+	switch {
+	case g == nil:
+		return false
+	case g.after && to != num-1 || !g.after && from != num:
+		return false
+	case from == to && !oneColumn: // the cells of a row
+		return false
+	}
+	// a running total of each row stays its own, a share of the whole grows
+	return g.row < from || g.row > to || fixed
+}
+
+// InsertRowsLike inserts n rows before row, each a copy of the row like,
+// that is the one before (row-1) or the one now there (row): its styles,
+// height, rules and formulas, and its values. The ranges that end at the row
+// before, or begin at the one there, take the new rows in, in formulas,
+// names, tables, filters, charts and rules: a row added after the last is in
+// the total. For example, two rows after row 9, as it is:
+//
+//	err := f.InsertRowsLike("Sheet1", 10, 2, 9)
+func (f *File) InsertRowsLike(sheet string, row, n, like int) error {
+	if row < 1 || like < 1 {
+		return newInvalidRowNumberError(min(row, like))
+	}
+	if n < 1 || like != row && like != row-1 {
+		return ErrParameterInvalid
+	}
+	if row >= TotalRows || n >= TotalRows {
+		return ErrMaxRows
+	}
+	f.growth = &rangeGrowth{after: like < row}
+	err := f.adjustHelper(sheet, rows, row, n)
+	f.growth = nil
+	if err != nil {
+		return err
+	}
+	if like == row {
+		like += n // where it is now
+	}
+	ws, err := f.workSheetReader(sheet)
+	if err != nil {
+		return err
+	}
+	at, first := -1, len(ws.SheetData.Row) // the row like, and the first past those put in
+	kept := ws.SheetData.Row[:0]
+	for _, r := range ws.SheetData.Row {
+		if r.R >= row && r.R < row+n { // made empty, to fill the sheet
+			continue
+		}
+		if r.R == like {
+			at = len(kept)
+		}
+		if r.R >= row+n {
+			first = min(first, len(kept))
+		}
+		kept = append(kept, r)
+	}
+	ws.SheetData.Row = kept
+	if at == -1 {
+		return nil // an empty row
+	}
+	made := make([]xlsxRow, n)
+	for i := range made {
+		if err = copyRow(&kept[at], &made[i], row+i); err != nil {
+			return err
+		}
+	}
+	first = min(first, len(kept))
+	ws.SheetData.Row = append(kept[:first:first], append(made, kept[first:]...)...)
+	for i := range n {
+		if err = f.copyRowRules(ws, sheet, like, row+i); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// adjustCharts moves what the charts of the workbook show with the cells of
+// a worksheet.
+func (f *File) adjustCharts(sheet string, dir adjustDirection, num, offset int) error {
+	var err error
+	f.Pkg.Range(func(k, v any) bool {
+		path, _ := k.(string)
+		content, ok := v.([]byte)
+		if !ok || !strings.HasPrefix(path, "xl/charts/chart") || !strings.HasSuffix(path, ".xml") {
+			return true
+		}
+		changed := false
+		next := chartFormula.ReplaceAllFunc(content, func(found []byte) []byte {
+			m := chartFormula.FindSubmatch(found)
+			was := formulaUnescaper.Replace(string(m[2]))
+			now, e := f.adjustFormulaRef(sheet, "", was, false, dir, num, offset)
+			if e != nil {
+				err = e
+			}
+			if e != nil || now == was {
+				return found
+			}
+			changed = true
+			return []byte(string(m[1]) + formulaEscaper.Replace(now) + string(m[3]))
+		})
+		if changed && err == nil {
+			f.Pkg.Store(path, next)
+		}
+		return err == nil
+	})
+	return err
+}
+
+// chartFormula is a reference in a chart: <c:f>Sheet1!$A$1:$A$4</c:f>.
+var chartFormula = regexp.MustCompile(`(<(?:\w+:)?f(?:\s[^<>]*)?>)([^<]+)(</(?:\w+:)?f>)`)
+
+// movedPlace is where the row or the column at (from 1) goes; false when it
+// is taken out.
+func movedPlace(at, num, offset int) (int, bool) {
+	switch {
+	case at < num:
+		return at, true
+	case offset < 0 && at < num-offset:
+		return at, false
+	}
+	return at + offset, true
+}
+
+// adjustComments moves the comments of a worksheet with their cells.
+func (f *File) adjustComments(ws *xlsxWorksheet, sheet string, dir adjustDirection, num, offset int) error {
+	sheetXML, ok := f.getSheetXMLPath(sheet)
+	if !ok {
+		return nil
+	}
+	target := f.getSheetComments(strings.TrimPrefix(sheetXML, "xl/worksheets/"))
+	if target == "" {
+		return nil
+	}
+	if !strings.HasPrefix(target, "/") {
+		target = "xl" + strings.TrimPrefix(target, "..")
+	}
+	comments, err := f.commentsReader(strings.TrimPrefix(target, "/"))
+	if err != nil || comments == nil {
+		return err
+	}
+	kept := comments.CommentList.Comment[:0]
+	for _, c := range comments.CommentList.Comment {
+		col, row, err := CellNameToCoordinates(c.Ref)
+		if err != nil { // not of a cell: left as it is
+			kept = append(kept, c)
+			continue
+		}
+		if dir == rows {
+			row, ok = movedPlace(row, num, offset)
+		} else {
+			col, ok = movedPlace(col, num, offset)
+		}
+		if !ok {
+			continue
+		}
+		if c.Ref, err = CoordinatesToCellName(col, row); err != nil {
+			return err
+		}
+		kept = append(kept, c)
+	}
+	comments.CommentList.Comment, comments.cells = kept, nil
+	if ws.LegacyDrawing == nil {
+		return nil
+	}
+	drawing := f.getSheetRelationshipsTargetByID(sheet, ws.LegacyDrawing.RID)
+	return f.adjustCommentShapes(strings.TrimPrefix(strings.ReplaceAll(drawing, "..", "xl"), "/"), dir, num, offset)
+}
+
+var (
+	vmlShape  = regexp.MustCompile(`(?s)<(?:\w+:)?shape[\s>].*?</(?:\w+:)?shape>`)
+	vmlNote   = regexp.MustCompile(`ObjectType\s*=\s*["']Note["']`)
+	vmlRow    = regexp.MustCompile(`(<(?:\w+:)?Row>\s*)(\d+)(\s*</)`)
+	vmlColumn = regexp.MustCompile(`(<(?:\w+:)?Column>\s*)(\d+)(\s*</)`)
+	vmlAnchor = regexp.MustCompile(`(<(?:\w+:)?Anchor>)([^<]*)(</)`)
+)
+
+// adjustCommentShapes moves the boxes of the comments in a drawing.
+func (f *File) adjustCommentShapes(path string, dir adjustDirection, num, offset int) error {
+	if vml := f.VMLDrawing[path]; vml != nil {
+		kept := vml.Shape[:0]
+		for _, s := range vml.Shape {
+			val, ok := movedShape(s.Val, dir, num, offset)
+			if ok {
+				s.Val = val
+				kept = append(kept, s)
+			}
+		}
+		vml.Shape = kept
+		return nil
+	}
+	v, ok := f.Pkg.Load(path)
+	content, isBytes := v.([]byte)
+	if !ok || !isBytes {
+		return nil
+	}
+	f.Pkg.Store(path, vmlShape.ReplaceAllFunc(content, func(shape []byte) []byte {
+		val, ok := movedShape(string(shape), dir, num, offset)
+		if !ok {
+			return nil
+		}
+		return []byte(val)
+	}))
+	delete(f.DecodeVMLDrawing, path)
+	return nil
+}
+
+// movedShape is the shape of a comment where its cell goes; false when the
+// cell is taken out. Another shape is left as it is.
+func movedShape(shape string, dir adjustDirection, num, offset int) (string, bool) {
+	place, from, to := vmlRow, 2, 6
+	if dir == columns {
+		place, from, to = vmlColumn, 0, 4
+	}
+	m := place.FindStringSubmatch(shape)
+	if m == nil || !vmlNote.MatchString(shape) {
+		return shape, true
+	}
+	was, _ := strconv.Atoi(m[2])
+	now, ok := movedPlace(was+1, num, offset)
+	if !ok {
+		return "", false
+	}
+	by := now - 1 - was
+	if by == 0 {
+		return shape, true
+	}
+	shape = place.ReplaceAllString(shape, "${1}"+strconv.Itoa(was+by)+"${3}")
+	return vmlAnchor.ReplaceAllStringFunc(shape, func(found string) string {
+		m := vmlAnchor.FindStringSubmatch(found)
+		at := strings.Split(m[2], ",")
+		if len(at) != 8 {
+			return found
+		}
+		for _, i := range []int{from, to} {
+			n, err := strconv.Atoi(strings.TrimSpace(at[i]))
+			if err != nil {
+				return found
+			}
+			at[i] = " " + strconv.Itoa(max(0, n+by))
+		}
+		return m[1] + strings.Join(at, ",") + m[3]
+	}), true
+}

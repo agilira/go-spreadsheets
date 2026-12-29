@@ -30,7 +30,7 @@ const (
 )
 
 // adjustHelperFunc defines functions to adjust helper.
-var adjustHelperFunc = [9]func(*File, *xlsxWorksheet, string, adjustDirection, int, int, int) error{
+var adjustHelperFunc = [11]func(*File, *xlsxWorksheet, string, adjustDirection, int, int, int) error{
 	func(f *File, ws *xlsxWorksheet, sheet string, dir adjustDirection, num, offset, sheetID int) error {
 		return f.adjustConditionalFormats(ws, sheet, dir, num, offset, sheetID)
 	},
@@ -58,6 +58,12 @@ var adjustHelperFunc = [9]func(*File, *xlsxWorksheet, string, adjustDirection, i
 	func(f *File, ws *xlsxWorksheet, sheet string, dir adjustDirection, num, offset, sheetID int) error {
 		return f.adjustVolatileDeps(ws, sheet, dir, num, offset, sheetID)
 	},
+	func(f *File, ws *xlsxWorksheet, sheet string, dir adjustDirection, num, offset, sheetID int) error {
+		return f.adjustCharts(sheet, dir, num, offset)
+	},
+	func(f *File, ws *xlsxWorksheet, sheet string, dir adjustDirection, num, offset, sheetID int) error {
+		return f.adjustComments(ws, sheet, dir, num, offset)
+	},
 }
 
 // adjustHelper provides a function to adjust rows and columns dimensions,
@@ -69,7 +75,7 @@ var adjustHelperFunc = [9]func(*File, *xlsxWorksheet, string, adjustDirection, i
 // row: Index number of the row we're inserting/deleting before
 // offset: Number of rows/column to insert/delete negative values indicate deletion
 //
-// TODO: adjustComments, adjustPageBreaks, adjustProtectedCells
+// TODO: adjustPageBreaks, adjustProtectedCells
 func (f *File) adjustHelper(sheet string, dir adjustDirection, num, offset int) error {
 	ws, err := f.workSheetReader(sheet)
 	if err != nil {
@@ -248,6 +254,10 @@ func (f *File) adjustSingleRowFormulas(sheet, sheetN string, r *xlsxRow, num, of
 func (f *File) adjustCellRef(cellRef string, dir adjustDirection, num, offset int) (string, error) {
 	var SQRef []string
 	applyOffset := func(coordinates []int, idx1, idx2, maxVal int) []int {
+		if dir == rows && coordinates[1] < coordinates[3] && f.growth.grows(coordinates[1], coordinates[3], num, false, true) {
+			coordinates[3] = min(coordinates[3]+offset, maxVal)
+			return coordinates
+		}
 		if coordinates[idx1] >= num {
 			coordinates[idx1] += offset
 		}
@@ -289,6 +299,17 @@ func (f *File) adjustCellRef(cellRef string, dir adjustDirection, num, offset in
 // formula reference.
 func (f *File) adjustFormula(sheet, sheetN string, cell *xlsxC, dir adjustDirection, num, offset int) error {
 	var err error
+	if f.growth != nil {
+		f.growth.row = 0
+		if sheet == sheetN {
+			_, row, _ := CellNameToCoordinates(cell.R)
+			if row >= num+offset { // moved already
+				row -= offset
+			}
+			f.growth.row = row
+		}
+		defer func() { f.growth.row = 0 }()
+	}
 	if cell.f != "" {
 		if cell.f, err = f.adjustFormulaRef(sheet, sheetN, cell.f, false, dir, num, offset); err != nil {
 			return err
@@ -298,14 +319,17 @@ func (f *File) adjustFormula(sheet, sheetN string, cell *xlsxC, dir adjustDirect
 		return nil
 	}
 	if cell.F.Ref != "" && sheet == sheetN {
-		if cell.F.Ref, err = f.adjustCellRef(cell.F.Ref, dir, num, offset); err != nil {
+		growth := f.growth // an array stays of its cells
+		f.growth = nil
+		cell.F.Ref, err = f.adjustCellRef(cell.F.Ref, dir, num, offset)
+		if f.growth = growth; err != nil {
 			return err
 		}
 		for _, at := range []*string{&cell.F.R1, &cell.F.R2} { // a what-if table's cells
 			if *at == "" {
 				continue
 			}
-			if *at, err = adjustReference(*at, false, dir, num, offset); err != nil {
+			if *at, err = adjustReference(*at, false, dir, num, offset, nil); err != nil {
 				return err
 			}
 		}
@@ -342,7 +366,7 @@ func (f *File) adjustFormulaOperand(sheet, sheetN string, keepRelative bool, tok
 	if sheet != sheetName {
 		return operand + cell, nil
 	}
-	cell, err := adjustReference(cell, keepRelative, dir, num, offset)
+	cell, err := adjustReference(cell, keepRelative, dir, num, offset, f.growth)
 	if err == nil && cell == formulaErrorREF {
 		return cell, nil
 	}
@@ -363,7 +387,7 @@ func isExternalSheetReference(ref string) bool {
 // adjustFormulaRef returns adjusted formula by giving adjusting direction and
 // the base number of column or row, and offset.
 func (f *File) adjustFormulaRef(sheet, sheetN, formula string, keepRelative bool, dir adjustDirection, num, offset int) (string, error) {
-	if dir == rows && largestNumber(formula) < num { // nothing in it moves
+	if dir == rows && largestNumber(formula) < num && (f.growth == nil || largestNumber(formula) < num-1) { // nothing in it moves
 		return formula, nil
 	}
 	var (
@@ -559,10 +583,12 @@ func (f *File) adjustAutoFilter(ws *xlsxWorksheet, sheet string, dir adjustDirec
 // operation reference and offset.
 func (f *File) adjustAutoFilterHelper(dir adjustDirection, coordinates []int, num, offset int) []int {
 	if dir == rows {
+		// the first is the row of the heads
+		grows := f.growth != nil && f.growth.after && coordinates[1] < num-1 && coordinates[3] == num-1
 		if coordinates[1] >= num {
 			coordinates[1] += offset
 		}
-		if coordinates[3] >= num {
+		if coordinates[3] >= num || grows {
 			coordinates[3] += offset
 		}
 		return coordinates

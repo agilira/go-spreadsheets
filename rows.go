@@ -783,7 +783,7 @@ func (f *File) DuplicateRowTo(sheet string, row, row2 int) error {
 	var rowCopy xlsxRow
 	for i, r := range ws.SheetData.Row {
 		if r.R == at {
-			if err = deepcopy.Copy(&rowCopy, ws.SheetData.Row[i]); err != nil {
+			if err = copyRow(&ws.SheetData.Row[i], &rowCopy, row2); err != nil {
 				return err
 			}
 			ok = true
@@ -801,23 +801,33 @@ func (f *File) DuplicateRowTo(sheet string, row, row2 int) error {
 			break
 		}
 	}
-	rowCopy.C = append(make([]xlsxC, 0, len(rowCopy.C)), rowCopy.C...)
-	rowCopy.adjustSingleRowDimensions(row2 - at)
-	if err = rowCopy.copyFormulas(row2 - at); err != nil {
-		return err
-	}
-
 	if idx2 != -1 {
 		ws.SheetData.Row[idx2] = rowCopy
 	} else {
 		ws.SheetData.Row = append(ws.SheetData.Row, rowCopy)
 	}
+	return f.copyRowRules(ws, sheet, at, row2)
+}
+
+// copyRow makes to a copy of from, to be the row at.
+func copyRow(from, to *xlsxRow, at int) error {
+	if err := deepcopy.Copy(to, *from); err != nil {
+		return err
+	}
+	to.C = append(make([]xlsxC, 0, len(to.C)), to.C...)
+	by := at - from.R
+	to.adjustSingleRowDimensions(by)
+	return to.copyFormulas(by)
+}
+
+// copyRowRules gives the row at the rules and the merged cells of row alone.
+func (f *File) copyRowRules(ws *xlsxWorksheet, sheet string, row, at int) error {
 	for _, fn := range duplicateHelperFunc {
-		if err := fn(f, ws, sheet, row, row2); err != nil {
+		if err := fn(f, ws, sheet, row, at); err != nil {
 			return err
 		}
 	}
-	return err
+	return nil
 }
 
 // duplicateSQRefHelper provides a function to adjust conditional formatting and
@@ -905,9 +915,6 @@ func (f *File) duplicateDataValidations(ws *xlsxWorksheet, sheet string, row, ro
 func (f *File) duplicateMergeCells(ws *xlsxWorksheet, sheet string, row, row2 int) error {
 	if ws.MergeCells == nil {
 		return nil
-	}
-	if row > row2 {
-		row++
 	}
 	for _, rng := range ws.MergeCells.Cells {
 		coordinates, err := rangeRefToCoordinates(rng.Ref)

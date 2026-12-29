@@ -51,6 +51,7 @@ type File struct {
 	calcText         atomic.Int64             // the text of the results held
 	rangeCache       sync.Map                 // the ranges asked for twice, with their values
 	rangesKept       atomic.Int64             // their cells
+	growth           *rangeGrowth             // the ranges that take in the rows put in (InsertRowsLike)
 	dataTables       bool                     // a worksheet has what-if tables
 	CalcChain        *xlsxCalcChain
 	CharsetReader    func(charset string, input io.Reader) (rdr io.Reader, err error)
