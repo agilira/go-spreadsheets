@@ -1239,11 +1239,11 @@ func TestAdjustDrawings(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"F4", "B21", "F15"}, cells)
 
-	// Test adjust drawings with unsupported charset
+	// Test adjust a drawing that cannot be read
 	f, err = OpenFile(wb)
 	assert.NoError(t, err)
 	f.Pkg.Store("xl/drawings/drawing1.xml", MacintoshCyrillicCharset)
-	assert.EqualError(t, f.InsertCols("Sheet1", "A", 1), "XML syntax error on line 1: invalid UTF-8")
+	assert.NoError(t, f.InsertCols("Sheet1", "A", 1)) // left as it is
 
 	errors := []error{ErrColumnNumber, ErrColumnNumber, ErrMaxRows, ErrMaxRows}
 	cells = []string{"XFD1", "XFB1"}

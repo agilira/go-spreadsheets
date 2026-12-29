@@ -66,6 +66,8 @@ FIXED - hygiene
 - Pivot tables, comments and merged cells with parts missing or out of range
   are an error, or are passed over. So are encrypted files, styles, slicers,
   shared strings, columns and controls.
+- A drawing keeps its namespaces, its order and what is placed by position
+  when rows or columns move, or a picture or a chart is added.
 - Cells written in a new or copied worksheet go where they are said to.
 
 ADDED

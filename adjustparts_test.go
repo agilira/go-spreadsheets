@@ -2,6 +2,8 @@ package spreadsheets
 
 import (
 	"bytes"
+	"encoding/xml"
+	"io"
 	"strings"
 	"testing"
 
@@ -166,4 +168,44 @@ func TestRowsAndColumnsMoveChartsAndComments(t *testing.T) {
 		assert.NoError(t, g.AddComment("Sheet1", Comment{Cell: "A1", Author: "a", Text: "new"}))
 		assert.Equal(t, map[string]string{"C4": "total", "A1": "new"}, commentsAt(t, saved(t, g)))
 	}
+}
+
+// A drawing as openpyxl writes it: its own namespaces are kept.
+const plainDrawing = `<wsDr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><oneCellAnchor><from><col>7</col><colOff>0</colOff><row>4</row><rowOff>0</rowOff></from><ext cx="5400000" cy="2700000" /><graphicFrame><nvGraphicFramePr><cNvPr id="1" name="Chart 1" /><cNvGraphicFramePr /></nvGraphicFramePr><xfrm /><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rId1" /></a:graphicData></a:graphic></graphicFrame><clientData /></oneCellAnchor><absoluteAnchor><pos x="1" y="1"/></absoluteAnchor><twoCellAnchor editAs="oneCell"><from><col>1</col><colOff>0</colOff><row>9</row><rowOff>0</rowOff></from><to><col>2</col><colOff>0</colOff><row>12</row><rowOff>0</rowOff></to></twoCellAnchor></wsDr>`
+
+func wellFormed(t *testing.T, content string) {
+	t.Helper()
+	d := xml.NewDecoder(strings.NewReader(content))
+	for {
+		token, err := d.Token()
+		if err == io.EOF {
+			return
+		}
+		assert.NoError(t, err)
+		if start, ok := token.(xml.StartElement); ok {
+			// a prefix with no namespace is left as it is written
+			assert.False(t, start.Name.Space != "" && !strings.Contains(start.Name.Space, ":"), start.Name)
+		}
+	}
+}
+
+func TestRowsLeaveADrawingAsItIs(t *testing.T) {
+	f := saved(t, salesBook(t))
+	f.Pkg.Store("xl/drawings/drawing1.xml", []byte(plainDrawing))
+	assert.NoError(t, f.InsertRows("Sheet1", 3, 2))
+	v, _ := f.Pkg.Load("xl/drawings/drawing1.xml")
+	want := strings.NewReplacer("<row>4<", "<row>6<", "<row>9<", "<row>11<", "<row>12<", "<row>14<").Replace(plainDrawing)
+	assert.Equal(t, want, string(v.([]byte)))
+	assert.NoError(t, f.InsertCols("Sheet1", "C", 1))
+	v, _ = f.Pkg.Load("xl/drawings/drawing1.xml")
+	assert.Contains(t, string(v.([]byte)), "<col>8<")
+	assert.Equal(t, ErrMaxRows, f.adjustDrawingPart("xl/drawings/drawing1.xml", rows, 1, TotalRows))
+
+	// one more chart in it: written again, with its namespaces
+	assert.NoError(t, f.AddChart("Sheet1", "M2", &Chart{Type: Col, Series: []ChartSeries{{Values: "Sheet1!$B$2:$B$4"}}}))
+	g := saved(t, f)
+	v, _ = g.Pkg.Load("xl/drawings/drawing1.xml")
+	wellFormed(t, string(v.([]byte)))
+	assert.Equal(t, 2, strings.Count(string(v.([]byte)), "<c:chart "))
+	assert.Contains(t, string(v.([]byte)), `<pos x="1" y="1"/>`)
 }

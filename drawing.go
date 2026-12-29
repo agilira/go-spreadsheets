@@ -1539,12 +1539,15 @@ func (f *File) drawingParser(path string) (*xlsxWsDr, int, error) {
 				Decode(&decodeWsDr); err != nil && err != io.EOF {
 				return nil, 0, err
 			}
-			content.R = decodeWsDr.R
+			content.R, content.Spaces = decodeWsDr.R, f.drawingSpaces(path)
 			for _, v := range decodeWsDr.AlternateContent {
 				content.AlternateContent = append(content.AlternateContent, &xlsxAlternateContent{
 					Content: v.Content,
 					XMLNSMC: SourceRelationshipCompatibility.Value,
 				})
+			}
+			for _, v := range decodeWsDr.AbsoluteAnchor {
+				content.AbsoluteAnchor = append(content.AbsoluteAnchor, &xdrCellAnchor{GraphicFrame: v.Content})
 			}
 			for _, v := range decodeWsDr.OneCellAnchor {
 				content.OneCellAnchor = append(content.OneCellAnchor, &xdrCellAnchor{

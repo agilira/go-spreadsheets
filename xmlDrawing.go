@@ -271,6 +271,7 @@ type xlsxWsDr struct {
 	A                string                  `xml:"xmlns:a,attr,omitempty"`
 	Xdr              string                  `xml:"xmlns:xdr,attr,omitempty"`
 	R                string                  `xml:"xmlns:r,attr,omitempty"`
+	Spaces           []xml.Attr              `xml:",any,attr"` // the others its first element names
 	AlternateContent []*xlsxAlternateContent `xml:"mc:AlternateContent"`
 	AbsoluteAnchor   []*xdrCellAnchor        `xml:"xdr:absoluteAnchor"`
 	OneCellAnchor    []*xdrCellAnchor        `xml:"xdr:oneCellAnchor"`

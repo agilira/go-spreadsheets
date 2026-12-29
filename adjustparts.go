@@ -1,6 +1,8 @@
 package spreadsheets
 
 import (
+	"bytes"
+	"encoding/xml"
 	"regexp"
 	"strconv"
 	"strings"
@@ -131,6 +133,106 @@ func (f *File) adjustCharts(sheet string, dir adjustDirection, num, offset int) 
 
 // chartFormula is a reference in a chart: <c:f>Sheet1!$A$1:$A$4</c:f>.
 var chartFormula = regexp.MustCompile(`(<(?:\w+:)?f(?:\s[^<>]*)?>)([^<]+)(</(?:\w+:)?f>)`)
+
+var (
+	drawingAnchors = [2]*regexp.Regexp{
+		regexp.MustCompile(`(?s)<(?:\w+:)?oneCellAnchor[\s>].*?</(?:\w+:)?oneCellAnchor>`),
+		regexp.MustCompile(`(?s)<(?:\w+:)?twoCellAnchor[\s>].*?</(?:\w+:)?twoCellAnchor>`),
+	}
+	anchorFrom   = regexp.MustCompile(`(?s)<(?:\w+:)?from>.*?</(?:\w+:)?from>`)
+	anchorTo     = regexp.MustCompile(`(?s)<(?:\w+:)?to>.*?</(?:\w+:)?to>`)
+	anchorColumn = regexp.MustCompile(`(<(?:\w+:)?col>\s*)(\d+)(\s*</)`)
+	anchorRow    = regexp.MustCompile(`(<(?:\w+:)?row>\s*)(\d+)(\s*</)`)
+	anchorEditAs = regexp.MustCompile(`^<[^<>]*\seditAs\s*=\s*["'](\w+)["']`)
+)
+
+// adjustDrawingPart moves the pictures and the charts of a drawing with
+// their cells, and leaves all else in it as the file has it.
+func (f *File) adjustDrawingPart(path string, dir adjustDirection, num, offset int) error {
+	v, ok := f.Pkg.Load(path)
+	content, isBytes := v.([]byte)
+	if !ok || !isBytes {
+		return nil
+	}
+	var err error
+	next := content
+	for _, anchors := range drawingAnchors {
+		next = anchors.ReplaceAllFunc(next, func(found []byte) []byte {
+			moved, e := movedAnchor(string(found), dir, num, offset)
+			if e != nil {
+				err = e
+			}
+			return []byte(moved)
+		})
+	}
+	if err == nil {
+		f.Pkg.Store(path, next)
+	}
+	return err
+}
+
+// movedAnchor is an anchor where its cells go.
+func movedAnchor(anchor string, dir adjustDirection, num, offset int) (string, error) {
+	editAs := ""
+	if m := anchorEditAs.FindStringSubmatch(anchor); m != nil {
+		editAs = m[1]
+	}
+	at := anchorFrom.FindString(anchor)
+	if at == "" || editAs == "absolute" {
+		return anchor, nil
+	}
+	from := xlsxFrom{Col: placeIn(at, anchorColumn), Row: placeIn(at, anchorRow)}
+	ok, err := from.adjustDrawings(dir, num, offset, editAs)
+	if err != nil {
+		return anchor, err
+	}
+	anchor = strings.Replace(anchor, at, placedIn(at, from.Col, from.Row), 1)
+	if at = anchorTo.FindString(anchor); at == "" {
+		return anchor, nil
+	}
+	to := xlsxTo{Col: placeIn(at, anchorColumn), Row: placeIn(at, anchorRow)}
+	if err = to.adjustDrawings(dir, num, offset, ok || editAs == ""); err != nil {
+		return anchor, err
+	}
+	return strings.Replace(anchor, at, placedIn(at, to.Col, to.Row), 1), nil
+}
+
+func placeIn(at string, what *regexp.Regexp) int {
+	if m := what.FindStringSubmatch(at); m != nil {
+		n, _ := strconv.Atoi(m[2])
+		return n
+	}
+	return 0
+}
+
+func placedIn(at string, col, row int) string {
+	at = anchorColumn.ReplaceAllString(at, "${1}"+strconv.Itoa(col)+"${3}")
+	return anchorRow.ReplaceAllString(at, "${1}"+strconv.Itoa(row)+"${3}")
+}
+
+// drawingSpaces are the namespaces the first element of a drawing names,
+// but for those it is written with: what is inside may need them.
+func (f *File) drawingSpaces(path string) []xml.Attr {
+	d := f.xmlNewDecoder(bytes.NewReader(namespaceStrictToTransitional(f.readXML(path))))
+	for {
+		token, err := d.Token()
+		if err != nil {
+			return nil
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		var out []xml.Attr
+		for _, a := range start.Attr {
+			if a.Name.Space != "xmlns" || a.Name.Local == "a" || a.Name.Local == "r" || a.Name.Local == "xdr" {
+				continue
+			}
+			out = append(out, xml.Attr{Name: xml.Name{Local: "xmlns:" + a.Name.Local}, Value: a.Value})
+		}
+		return out
+	}
+}
 
 // movedPlace is where the row or the column at (from 1) goes; false when it
 // is taken out.

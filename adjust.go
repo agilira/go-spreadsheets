@@ -955,6 +955,9 @@ func (f *File) adjustDrawings(ws *xlsxWorksheet, sheet string, dir adjustDirecti
 		err  error
 		wsDr *xlsxWsDr
 	)
+	if _, ok := f.Drawings.Load(drawingXML); !ok { // as the file has it
+		return f.adjustDrawingPart(drawingXML, dir, num, offset)
+	}
 	if wsDr, _, err = f.drawingParser(drawingXML); err != nil {
 		return err
 	}
