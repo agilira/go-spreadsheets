@@ -1,5 +1,6 @@
 BSD 3-Clause License
 
+Copyright (c) 2026 AGILira - A. Giordano
 Copyright (c) 2016-2026 The excelize Authors.
 Copyright (c) 2011-2017 Geoffrey J. Teale
 All rights reserved.

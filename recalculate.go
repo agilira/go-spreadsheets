@@ -1,0 +1,205 @@
+// recalculate.go: the results of the formulas, checked and written
+//
+// A file keeps each formula's result beside it, and who opens it without
+// working them out (a viewer, a phone, a script) reads that. After a change
+// those results are old: Recalculate writes the new ones.
+//
+// Copyright (c) 2026 AGILira - A. Giordano
+// SPDX-License-Identifier: BSD-3-Clause
+
+package spreadsheets
+
+import (
+	"context"
+	"errors"
+	"math"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ErrFormulaUnknown is of a formula this package cannot work out: a
+// function or a reference it does not know, or too much to calculate. Its
+// cell, and those that need it, are left as they were.
+var ErrFormulaUnknown = errors.New("the formula cannot be calculated here")
+
+// FormulaIssue is a formula whose result is not the one in the file, or
+// that cannot be worked out.
+type FormulaIssue struct {
+	Sheet, Cell, Formula string
+	// Stored is the result in the file, Calculated the one worked out here
+	Stored, Calculated string
+	// Err is ErrFormulaUnknown when there is none
+	Err error
+}
+
+// What a calculation met on its way, kept with each cell it worked out.
+const (
+	metUnknown  uint8 = 1 << iota // what this package does not know
+	metVolatile                   // the time, or chance: another result each time
+)
+
+// volatileFormula gives another result each time it is worked out.
+var volatileFormula = regexp.MustCompile(`(?i)\b(NOW|TODAY|RAND|RANDBETWEEN|RANDARRAY)\(`)
+
+// CheckFormulas gives the formulas whose result here is not the one in the
+// file, and those that cannot be worked out; it changes nothing. A file
+// with none can be changed and recalculated with no number going wrong
+// unsaid. A formula with no result in the file, and one of the time or of
+// chance, has nothing to be checked against. ctx bounds the time of all.
+func (f *File) CheckFormulas(ctx context.Context) ([]FormulaIssue, error) {
+	var issues []FormulaIssue
+	f.clearCalcCache()
+	err := f.eachFormula(ctx, func(c *xlsxC, issue FormulaIssue, result formulaArg, met uint8) {
+		switch {
+		case met&metUnknown != 0:
+			issue.Calculated, issue.Err = "", ErrFormulaUnknown
+		case met&metVolatile != 0 || c.V == "" && c.T != "str" || sameResult(c, result):
+			return
+		}
+		issues = append(issues, issue)
+	})
+	return issues, err
+}
+
+// Recalculate works out every formula of the workbook and writes its result
+// in its cell, as the file is to be saved. It gives those it cannot work
+// out, left as they were: their results may be old. ctx bounds the time of
+// all; cut short, some results are written and some not.
+func (f *File) Recalculate(ctx context.Context) ([]FormulaIssue, error) {
+	var issues []FormulaIssue
+	f.clearCalcCache()
+	err := f.eachFormula(ctx, func(c *xlsxC, issue FormulaIssue, result formulaArg, met uint8) {
+		if met&metUnknown != 0 {
+			issue.Calculated, issue.Err = "", ErrFormulaUnknown
+			issues = append(issues, issue)
+			return
+		}
+		c.V, c.T = storedResult(result)
+		c.IS = nil
+	})
+	return issues, err
+}
+
+// eachFormula calls fn with each cell that has a formula and its result.
+func (f *File) eachFormula(ctx context.Context, fn func(*xlsxC, FormulaIssue, formulaArg, uint8)) error {
+	if err := f.loadStringItems(ctx); err != nil {
+		return err
+	}
+	for _, sheet := range f.GetSheetList() {
+		ws, err := f.workSheetReader(sheet)
+		if err != nil {
+			if err.Error() == newNotWorksheetError(sheet).Error() {
+				continue // a sheet of a chart
+			}
+			return err
+		}
+		if err = ws.setArrayFormulas(); err != nil {
+			return err
+		}
+		f.dataTables = f.dataTables || len(ws.dataTables) > 0
+		for r := range ws.SheetData.Row {
+			for i := range ws.SheetData.Row[r].C {
+				c := &ws.SheetData.Row[r].C[i]
+				if c.F == nil && c.f == "" {
+					continue
+				}
+				if c.F != nil && c.F.T == formulaTypeDataTable {
+					fn(c, FormulaIssue{Sheet: sheet, Cell: c.R, Formula: "TABLE()", Stored: c.V}, formulaArg{}, metUnknown)
+					continue
+				}
+				formula, err := f.getCellFormula(sheet, c.R, true)
+				if err != nil {
+					return err
+				}
+				if formula == "" {
+					if c.F != nil && c.F.T == STCellFormulaTypeShared { // the formula it shares is not there
+						fn(c, FormulaIssue{Sheet: sheet, Cell: c.R, Stored: c.V}, formulaArg{}, metUnknown)
+					}
+					continue
+				}
+				result, met, err := f.workedOut(ctx, sheet, c.R)
+				if err != nil {
+					return err
+				}
+				issue := FormulaIssue{Sheet: sheet, Cell: c.R, Formula: formula, Stored: c.V}
+				issue.Calculated, _ = storedResult(result)
+				fn(c, issue, result, met)
+			}
+		}
+	}
+	return nil
+}
+
+// loadStringItems reads the shared strings kept in a temporary file, which
+// may take long, within ctx.
+func (f *File) loadStringItems(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, large := f.tempFiles.Load(defaultXMLPathSharedStrings); !large || f.sharedStringTemp != nil {
+		return ctx.Err()
+	}
+	return f.readStringItems(ctx)
+}
+
+// workedOut is a cell's result, whatever the cells it waits for: too many,
+// one each waiting for the next, those furthest are worked out first.
+func (f *File) workedOut(ctx context.Context, sheet, cell string) (formulaArg, uint8, error) {
+	first := [2]string{sheet, cell}
+	deadline := time.Now().Add(maxCalcTime)
+	if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
+		deadline = end
+	}
+	seen := map[[2]string]bool{first: true}
+	for waiting := [][2]string{first}; ; {
+		if err := ctx.Err(); err != nil {
+			return formulaArg{}, 0, err
+		}
+		if time.Now().After(deadline) {
+			return formulaArg{}, metUnknown, nil
+		}
+		at := waiting[len(waiting)-1]
+		calc := &calcContext{until: deadline}
+		result, _ := f.cellResolver(calc, at[0], at[1])
+		if err := ctx.Err(); err != nil {
+			return formulaArg{}, 0, err
+		}
+		if calc.tooDeep && calc.deepAt[1] != "" && calc.deepAt != at && !seen[calc.deepAt] && len(waiting) < TotalRows {
+			seen[calc.deepAt] = true
+			waiting = append(waiting, calc.deepAt)
+			continue
+		}
+		if waiting = waiting[:len(waiting)-1]; len(waiting) == 0 || calc.tooDeep {
+			if at != first || calc.tooDeep {
+				calc.met |= metUnknown
+			}
+			return result, calc.met, nil
+		}
+	}
+}
+
+// storedResult is a result as a cell keeps it: its value and its type.
+func storedResult(v formulaArg) (value, kind string) {
+	switch v.Type {
+	case ArgNumber:
+		if v.Boolean {
+			return strconv.Itoa(int(v.Number)), "b"
+		}
+		return strconv.FormatFloat(v.Number, 'G', -1, 64), ""
+	case ArgError:
+		return v.String, "e"
+	case ArgString:
+		return v.String, "str"
+	}
+	return "0", ""
+}
+
+func sameResult(c *xlsxC, v formulaArg) bool {
+	value, kind := storedResult(v)
+	if c.T == "" || c.T == "n" {
+		stored, err := strconv.ParseFloat(c.V, 64)
+		return err == nil && v.Type == ArgNumber && !v.Boolean && math.Abs(stored-v.Number) <= 1e-12*max(1, math.Abs(stored))
+	}
+	return kind == c.T && strings.EqualFold(value, c.V)
+}

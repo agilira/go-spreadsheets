@@ -1,4 +1,4 @@
-package excelize
+package spreadsheets
 
 import (
 	"encoding/xml"
@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -530,5 +531,17 @@ func TestStreamWriterGetRowElement(t *testing.T) {
 		}
 		_, ok := getRowElement(token, 0)
 		assert.False(t, ok)
+	}
+}
+
+// The stream writer takes the parts of a worksheet by their place in the
+// struct: a field put before them moved them all, and files lost parts.
+func TestStreamWriterFieldPlaces(t *testing.T) {
+	of := reflect.TypeFor[xlsxWorksheet]()
+	for place, name := range map[int]string{
+		3: "SheetPr", 4: "Dimension", 5: "SheetViews", 6: "SheetFormatPr", 9: "SheetCalcPr", 16: "CustomSheetViews",
+		18: "PhoneticPr", 39: "WebPublishItems", 41: "TableParts",
+	} {
+		assert.Equal(t, name, of.Field(place).Name)
 	}
 }

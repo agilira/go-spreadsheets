@@ -26,7 +26,7 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-package excelize
+package spreadsheets
 
 import (
 	"image/color"
@@ -56,7 +56,7 @@ func hslModel(c color.Color) color.Color {
 		return c
 	}
 	r, g, b, _ := c.RGBA()
-	h, s, l := RGBToHSL(uint8(r>>8), uint8(g>>8), uint8(b>>8))
+	h, s, l := RGBToHSL(uint8(r>>8), uint8(g>>8), uint8(b>>8)) // #nosec G115 -- within the bounds of the format
 	return HSL{h, s, l}
 }
 

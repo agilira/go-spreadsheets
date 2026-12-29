@@ -1,4 +1,4 @@
-package excelize
+package spreadsheets
 
 import (
 	"encoding/xml"
@@ -566,9 +566,9 @@ func TestAdjustFormula(t *testing.T) {
 	assert.NoError(t, f.SaveAs(filepath.Join("test", "TestAdjustFormula.xlsx")))
 	assert.NoError(t, f.Close())
 
-	assert.NoError(t, f.adjustFormula("Sheet1", "Sheet1", &xlsxC{}, rows, 0, 0, false))
-	assert.Equal(t, newCellNameToCoordinatesError("-", newInvalidCellNameError("-")), f.adjustFormula("Sheet1", "Sheet1", &xlsxC{F: &xlsxF{Ref: "-"}}, rows, 0, 0, false))
-	assert.Equal(t, ErrColumnNumber, f.adjustFormula("Sheet1", "Sheet1", &xlsxC{F: &xlsxF{Ref: "XFD1:XFD1"}}, columns, 0, 1, false))
+	assert.NoError(t, f.adjustFormula("Sheet1", "Sheet1", &xlsxC{}, rows, 0, 0))
+	assert.Equal(t, newCellNameToCoordinatesError("-", newInvalidCellNameError("-")), f.adjustFormula("Sheet1", "Sheet1", &xlsxC{F: &xlsxF{Ref: "-"}}, rows, 0, 0))
+	assert.Equal(t, ErrColumnNumber, f.adjustFormula("Sheet1", "Sheet1", &xlsxC{F: &xlsxF{Ref: "XFD1:XFD1"}}, columns, 0, 1))
 
 	_, err := f.adjustFormulaRef("Sheet1", "Sheet1", "XFE1", false, columns, 0, 1)
 	assert.Equal(t, ErrColumnNumber, err)
@@ -630,7 +630,7 @@ func TestAdjustFormula(t *testing.T) {
 	assert.NoError(t, f.DuplicateRowTo("Sheet1", 10, 2))
 	formula, err = f.GetCellFormula("Sheet1", "B2")
 	assert.NoError(t, err)
-	assert.Equal(t, "A$2+$A3&\" \"", formula)
+	assert.Equal(t, "A$11+$A3&\" \"", formula) // A$10 is a row below now, and stays
 
 	t.Run("for_cells_affected_directly", func(t *testing.T) {
 		// Test insert row in middle of range with relative and absolute cell references
@@ -1330,7 +1330,7 @@ func TestAdjustDefinedNames(t *testing.T) {
 	}))
 	assert.NoError(t, f.RemoveCol("Sheet1", "A"))
 	definedNames = f.GetDefinedName()
-	assert.Equal(t, "Sheet1!$A$1", definedNames[0].RefersTo)
+	assert.Equal(t, "#REF!", definedNames[0].RefersTo)
 
 	f = NewFile()
 	assert.NoError(t, f.SetDefinedName(&DefinedName{

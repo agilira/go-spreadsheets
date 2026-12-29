@@ -1,4 +1,4 @@
-package excelize
+package spreadsheets
 
 import (
 	"fmt"
@@ -200,10 +200,10 @@ func TestAddPictureErrors(t *testing.T) {
 	assert.EqualError(t, f.AddPictureFromBytes("Sheet1", "G21", &Picture{Extension: ".jpg", File: make([]byte, 1), Format: &GraphicOptions{AltText: "Excel Logo"}}), image.ErrFormat.Error())
 
 	// Test add picture to worksheet with name length exceeds the limit
-	assert.EqualError(t, f.AddPicture("Sheet1", "Q25", "excelize.svg", &GraphicOptions{Name: strings.Repeat("s", MaxGraphicNameLength+1)}), ErrMaxGraphicNameLength.Error())
+	assert.EqualError(t, f.AddPicture("Sheet1", "Q25", filepath.Join("test", "images", "excel.svg"), &GraphicOptions{Name: strings.Repeat("s", MaxGraphicNameLength+1)}), ErrMaxGraphicNameLength.Error())
 
 	// Test add picture to worksheet with alt text length exceeds the limit
-	assert.EqualError(t, f.AddPicture("Sheet1", "Q25", "excelize.svg", &GraphicOptions{AltText: strings.Repeat("s", MaxGraphicAltTextLength+1)}), ErrMaxGraphicAltTextLength.Error())
+	assert.EqualError(t, f.AddPicture("Sheet1", "Q25", filepath.Join("test", "images", "excel.svg"), &GraphicOptions{AltText: strings.Repeat("s", MaxGraphicAltTextLength+1)}), ErrMaxGraphicAltTextLength.Error())
 
 	// Test add picture with custom image decoder and encoder
 	decode := func(r io.Reader) (image.Image, error) { return nil, nil }
@@ -212,7 +212,7 @@ func TestAddPictureErrors(t *testing.T) {
 		image.RegisterFormat(ext, "", decode, decodeConfig)
 		assert.NoError(t, f.AddPicture("Sheet1", cell, filepath.Join("test", "images", fmt.Sprintf("excel.%s", ext)), nil))
 	}
-	assert.NoError(t, f.AddPicture("Sheet1", "Q25", "excelize.svg", &GraphicOptions{ScaleX: 2.8}))
+	assert.NoError(t, f.AddPicture("Sheet1", "Q25", filepath.Join("test", "images", "excel.svg"), &GraphicOptions{ScaleX: 2.8}))
 	assert.NoError(t, f.SaveAs(filepath.Join("test", "TestAddPicture2.xlsx")))
 	assert.NoError(t, f.Close())
 }
@@ -373,7 +373,7 @@ func TestAddDrawingPicture(t *testing.T) {
 
 func TestAddPictureFromBytes(t *testing.T) {
 	f := NewFile()
-	imgFile, err := os.ReadFile("logo.png")
+	imgFile, err := os.ReadFile(filepath.Join("test", "images", "excel.png"))
 	assert.NoError(t, err, "Unable to load logo for test")
 
 	assert.NoError(t, f.AddPictureFromBytes("Sheet1", "A1", &Picture{Extension: ".png", File: imgFile, Format: &GraphicOptions{AltText: strings.Repeat("\u4e00", MaxGraphicAltTextLength), Name: strings.Repeat("\u4e00", MaxGraphicNameLength)}}))

@@ -1,4 +1,4 @@
-package excelize
+package spreadsheets
 
 import (
 	"path/filepath"

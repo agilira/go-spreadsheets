@@ -1,4 +1,4 @@
-package excelize
+package spreadsheets
 
 import (
 	"fmt"
@@ -629,6 +629,7 @@ func TestGetCellFormula(t *testing.T) {
 	ws, ok := f.Sheet.Load("xl/worksheets/sheet3.xml")
 	assert.True(t, ok)
 	ws.(*xlsxWorksheet).SheetData.Row[0].C[1].F.Ref = ":"
+	ws.(*xlsxWorksheet).arraysSet = false
 	_, err = f.getCellFormula("Sheet2", "A1", true)
 	assert.Equal(t, newCellNameToCoordinatesError("", newInvalidCellNameError("")), err)
 
@@ -679,7 +680,7 @@ func TestGetCellFormula(t *testing.T) {
 	assert.Equal(t, "A2*B2", formula)
 	formula, err = f.GetCellFormula("Sheet1", "C6")
 	assert.NoError(t, err)
-	assert.Empty(t, formula)
+	assert.Equal(t, "A6+B6", formula) // the others keep theirs
 
 	// Test get shared formula after remove refer cell formula
 	f = NewFile()
@@ -693,7 +694,7 @@ func TestGetCellFormula(t *testing.T) {
 	assert.Empty(t, formula)
 	formula, err = f.GetCellFormula("Sheet1", "C6")
 	assert.NoError(t, err)
-	assert.Empty(t, formula)
+	assert.Equal(t, "A6+B6", formula)
 
 	formulaType, ref = STCellFormulaTypeShared, "C2:C8"
 	assert.NoError(t, f.SetCellFormula("Sheet1", "C2", "A2*B2", FormulaOpts{Ref: &ref, Type: &formulaType}))
@@ -824,7 +825,10 @@ func TestSetCellFormula(t *testing.T) {
 
 	// Test set array formula with invalid cell reference
 	formulaType, ref = STCellFormulaTypeArray, "A1:A2"
-	assert.Equal(t, ErrColumnNumber, f.SetCellFormula("Sheet1", "A1", "SUM(XFE1:XFE2)", FormulaOpts{Ref: &ref, Type: &formulaType}))
+	assert.NoError(t, f.SetCellFormula("Sheet1", "A1", "SUM(XFE1:XFE2)", FormulaOpts{Ref: &ref, Type: &formulaType}))
+	result, err := f.CalcCellValue("Sheet1", "A1")
+	assert.EqualError(t, err, "invalid reference")
+	assert.Equal(t, formulaErrorNAME, result)
 
 	t.Run("for_overwrite_shared_formula_cells", func(t *testing.T) {
 		f := NewFile()
@@ -1201,7 +1205,7 @@ func TestSharedStringsError(t *testing.T) {
 	f.tempFiles.Store(defaultXMLPathSharedStrings, "")
 	assert.Equal(t, "1", f.getFromStringItem(1))
 	// Test get from string item with invalid offset range
-	f.sharedStringItem = [][]uint{{0}}
+	f.sharedStringEnds = []int64{-1}
 	assert.Equal(t, "0", f.getFromStringItem(0))
 	// Cleanup undelete temporary files
 	assert.NoError(t, os.Remove(tempFile.(string)))
@@ -1226,7 +1230,7 @@ func TestSharedStringsError(t *testing.T) {
 			_, err := rows.Columns()
 			assert.NoError(t, err)
 			// Test get cell value from string item with invalid offset
-			f.sharedStringItem[1] = []uint{maxUint16 - 1, maxUint16}
+			f.sharedStringEnds[0], f.sharedStringEnds[1] = maxUint16-1, maxUint16
 			assert.Equal(t, "1", f.getFromStringItem(1))
 			break
 		}
@@ -1300,4 +1304,104 @@ func TestGetCellStringFunc(t *testing.T) {
 	assert.Empty(t, val)
 	assert.NoError(t, err)
 	assert.NoError(t, f.Close())
+}
+
+// A text looked for is a text, whatever its signs; one looked for as an
+// expression that is not one is an error.
+func TestSearchCells(t *testing.T) {
+	f := NewFile()
+	assert.NoError(t, f.SetSheetRow("Sheet1", "B2", &[]any{"C++", 12.5, true, nil, "C++"}))
+	for _, ask := range []func() ([]string, error){
+		func() ([]string, error) { return f.SearchSheet("Sheet1", "C++") },
+		func() ([]string, error) { return f.SearchSheet("Sheet1", `^C\+`, true) },
+	} {
+		found, err := ask()
+		assert.NoError(t, err)
+		assert.Equal(t, []string{"B2", "F2"}, found)
+	}
+	found, err := f.SearchSheet("Sheet1", "12.5")
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"C2"}, found)
+	_, err = f.SearchSheet("Sheet1", "C++", true)
+	assert.Error(t, err)
+	b, err := f.WriteToBuffer()
+	assert.NoError(t, err)
+	f, err = OpenReader(b)
+	assert.NoError(t, err)
+	found, err = f.SearchSheet("Sheet1", "C++")
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"B2", "F2"}, found)
+	_, err = f.SearchSheet("Sheet1", "C++", true)
+	assert.Error(t, err)
+}
+
+// A run of columns is cut only where another width begins and ends.
+func TestColumnRuns(t *testing.T) {
+	f := NewFile()
+	assert.NoError(t, f.SetColWidth("Sheet1", "A", "XFD", 9))
+	assert.NoError(t, f.SetColVisible("Sheet1", "D:E", false))
+	assert.NoError(t, f.SetColWidth("Sheet1", "C", "D", 30))
+	ws, err := f.workSheetReader("Sheet1")
+	assert.NoError(t, err)
+	assert.LessOrEqual(t, len(ws.Cols.Col), 6)
+	ws.Cols.Col[0].Min, ws.Cols.Col[len(ws.Cols.Col)-1].Max = -5, 1<<40 // as a file may say
+	assert.NoError(t, f.SetColWidth("Sheet1", "C", "D", 30))
+	b, err := f.WriteToBuffer()
+	assert.NoError(t, err)
+	f, err = OpenReader(b)
+	assert.NoError(t, err)
+	for col, want := range map[string]float64{"A": 9, "B": 9, "C": 30, "D": 30, "E": 9, "F": 9, "XFD": 9} {
+		width, err := f.GetColWidth("Sheet1", col)
+		assert.NoError(t, err)
+		assert.Equal(t, want, width, col)
+		visible, err := f.GetColVisible("Sheet1", col)
+		assert.NoError(t, err)
+		assert.Equal(t, col != "D" && col != "E", visible, col)
+	}
+}
+
+// A text is cut and looked into between letters, those of two units included.
+func TestLettersOfText(t *testing.T) {
+	f := NewFile()
+	for formula, want := range map[string]string{
+		`RIGHT("😀😀",3)`: "😀", `RIGHT("a😀",2)`: "😀", `RIGHT("😀b",1)`: "b", `RIGHT("abc",1E+300)`: "abc",
+		`LEFTB("èa",1)`: "è", `RIGHTB("aè",1)`: "è", `RIGHT("abc",0)`: "", `LEFT("😀a",2)`: "😀",
+		"MID(\"abc\",1,4)":                                        "abc",
+		"MID(\"abc\",2,1E+300)":                                   "bc",
+		"MID(\"\U0001F600ab\",3,1)":                               "a",
+		"MID(\"\U0001F600ab\",1,2)":                               "\U0001F600",
+		"MID(\"perché no\",7,3)":                                  " no",
+		"REPLACE(\"perché no\",7,1,\"-\")":                        "perché-no",
+		"REPLACE(\"perché\",6,1,\"e\")":                           "perche",
+		"REPLACE(\"abc\",9,1,\"d\")":                              "abcd",
+		"REPLACE(\"abc\",2,1E+300,\"\")":                          "a",
+		"FIND(\"b\",\"\U0001F600b\")":                             "3",
+		"FIND(\".\",\"a.b\")":                                     "2",
+		"FIND(\"*\",\"a*b\")":                                     "2",
+		"SEARCH(\"?B\",\"xab\")":                                  "2",
+		"SEARCH(\"~?\",\"a?\")":                                   "2",
+		"SEARCH(\"\\?ep\",\"a \\reports\")":                       "3",
+		"FIND(\"é\",\"perché\",7)":                                "#VALUE!",
+		"LEFT(\"\U0001F600x b\",FIND(\" \",\"\U0001F600x b\")-1)": "\U0001F600x",
+		"SUBSTITUTE(\"ab\",\"\",\"c\")":                           "ab",
+		"SUBSTITUTE(\"ab\",\"\",\"c\",1)":                         "ab",
+		"LEN(BASE(1,2,255))":                                      "255",
+		"BASE(1,2,256)":                                           "#NUM!",
+		"BASE(1E+300,2)":                                          "#NUM!",
+		"BASE(1,2,-1)":                                            "#NUM!",
+		"ROMAN(3999)":                                             "MMMCMXCIX",
+		"ROMAN(4000)":                                             "#VALUE!",
+		"ROMAN(-1)":                                               "#VALUE!",
+		"ROMAN(1E+300)":                                           "#VALUE!",
+		"FIXED(1,2000000000)":                                     "#VALUE!",
+		"LEN(FIXED(1,127,TRUE))":                                  "129",
+		"SUBSTITUTE(REPT(\"a\",32000),\"a\",REPT(\"b\",32000))":   "#VALUE!",
+		"REPT(\"a\",1E+300)":                                      "#VALUE!",
+		"TIMEVALUE(\"1:00:00.5\")*86400":                          "3600.5",
+	} {
+		assert.NoError(t, f.SetCellFormula("Sheet1", "A1", formula))
+		got, err := f.CalcCellValue("Sheet1", "A1")
+		assert.Equal(t, strings.HasPrefix(want, "#"), err != nil, formula)
+		assert.Equal(t, want, got, formula)
+	}
 }

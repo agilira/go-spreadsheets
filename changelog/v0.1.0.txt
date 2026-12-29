@@ -1,0 +1,103 @@
+go-spreadsheets v0.1.0 - Numbers That Can Be Trusted
+====================================================
+
+Release Date: 2026-12-29
+Type: First release. Began as Excelize 2.11.0 (BSD-3-Clause).
+
+CHANGED - formulas
+------------------
+The evaluator by stacks is replaced by one that reads the formula into a
+tree. The functions of Excelize stay, over 450.
+
+- Arithmetic of whole ranges and arrays inside a formula. The first cell
+  alone was taken, with no error.
+- Implicit intersection, IF, IFERROR, IFNA, IFS, SWITCH, CHOOSE, AND, OR,
+  XOR, comparisons, the 15 digits and the empty cell as in Excel.
+- An error in a function's arguments is its result. Many made it 0.
+- COUNTIF, SUMIF, AVERAGEIF, their -IFS, MAXIFS, MINIFS and COUNTBLANK
+  rewritten, one way for all. A date that can be read in two ways is an
+  error, not a criterion no cell answers.
+- NPV of a range, SUBTOTAL of subtotals, INDEX of a row, MINVERSE,
+  MDETERM, GCD, and the conversions from base 2, 8 and 16 corrected.
+- ROUND, ROUNDUP, ROUNDDOWN, FLOOR and CEILING work on the 15 decimal
+  digits Excel holds. EDATE, TIME, DATE, LOOKUP, XLOOKUP, INDIRECT, TREND,
+  GROWTH, AGGREGATE, COUNTA, AVERAGEA and its like, TRIM corrected.
+- Some 100 functions of one value (BINOM.DIST, GAMMALN, FORECAST...) work on
+  each value of a range or of an array. The first alone was taken.
+- HOUR, MINUTE and SECOND go to the nearest second; TIME takes whole numbers.
+- PERCENTILE, WEEKDAY, CEILING and INDEX give the error Excel gives.
+- LEFT, RIGHT, MID, REPLACE, FIND and SEARCH count letters as Excel does and
+  cut none in two; FIND takes * and ? as they are.
+- TRUNC, ODD, SEC, YEARFRAC, DATE, TIMEVALUE, UNICHAR, GAMMA, NORM.DIST,
+  CHISQ.INV, PERCENTILE.EXC, F.TEST, Z.TEST, SUBSTITUTE, ROMAN corrected.
+- MATCH, VLOOKUP, HLOOKUP and XLOOKUP tell a number, a text and a logical
+  apart. A criterion may be a date; one each country reads its own way is
+  left unknown.
+- Workbooks that count the days from 1904.
+- Whole columns cost what they hold, not a million cells each. An array
+  formula is worked out once for all its cells.
+
+The list, with the values before and after: docs/differences.md.
+
+CHANGED - rows and columns
+--------------------------
+- A reference to a row or column taken out is #REF!. It became the one before.
+- The cells of a shared formula keep it when its first cell changes.
+- DuplicateRow moves the formulas with the row, as Excel does.
+- Rows and columns are not put in or taken out inside an array formula.
+
+CHANGED - lighter
+-----------------
+- A range that many formulas ask for is read once: lookups, ranks and running
+  totals of thousands of rows take a fraction of a second.
+- SearchSheet looks in the worksheet as it is, without writing it first. A
+  wrong regular expression is an error.
+- The width or the style of a column leaves the others in one run.
+
+FIXED - hygiene
+---------------
+- The limits on the size of a file count the bytes read, worksheets and
+  shared strings included; a part cut short is an error, and no temporary
+  file is left behind.
+- The result of a formula that is not a number is #NUM!; the time of a cell
+  covers all it waits for.
+- Pivot tables, comments and merged cells with parts missing or out of range
+  are an error, or are passed over. So are encrypted files, styles, slicers,
+  shared strings, columns and controls.
+- Cells written in a new or copied worksheet go where they are said to.
+
+ADDED
+-----
+- RANK.AVG and NUMBERVALUE.
+- Recalculate(ctx): writes the result of every formula in the file.
+- CheckFormulas(ctx): the formulas whose result is not the one in the file.
+- Both say what they cannot calculate (ErrFormulaUnknown), and all that
+  needs it: IFERROR does not hide it. Those cells are left as they were.
+
+SECURITY
+--------
+- CVE-2026-107216: an ANCHORARRAY that asks for its own cell overflowed the
+  stack and ended the program.
+- The advisories published for Excelize up to 2026-12-29 that apply to 2.11.0
+  are covered.
+- Bounds on depth, size and time of a calculation; a function that panics
+  is an error of its cell.
+- A file unzips to 1 GB at most, was 16 GB. Saved files are 0644, were 0777.
+- OpenFile limits the parts that unzip to far more than they weigh, the
+  empty cells made to fill a sheet and the text of the results.
+- golang.org/x/text v0.39.0 (GO-2026-5970).
+
+COMPATIBILITY
+-------------
+The API keeps Excelize's names. The import path is
+github.com/agilira/go-spreadsheets, the package spreadsheets. Results
+differ where they were not Excel's. SetCellValue and SetCellFormula return
+an error for a cell inside an array formula.
+
+VERIFIED
+--------
+- 4517 results saved by Excel for Mac 16 in 6 workbooks, all the same here.
+  They are templates: files people wrote by hand are still to be tried.
+- The suite of Excelize 2.11.0. Expectations that were not Excel's are
+  corrected; the tests of internals that are gone are removed.
+- Not compared with Excel itself running, nor with LibreOffice.

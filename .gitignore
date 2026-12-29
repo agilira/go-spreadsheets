@@ -8,8 +8,15 @@ test/*.png
 test/BadWorkbook.SaveAsEmptyStruct.xlsx
 test/Encryption*.xlsx
 test/excelize-*
+test/go-spreadsheets-*
 test/Test*.xlam
 test/Test*.xlsm
 test/Test*.xlsx
 test/Test*.xltm
 test/Test*.xltx
+*.cast
+coverage.html
+
+# private
+.audit/
+CLAUDE.local.md

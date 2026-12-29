@@ -1,4 +1,4 @@
-package excelize
+package spreadsheets
 
 import (
 	"bytes"
@@ -25,6 +25,12 @@ func TestGetRows(t *testing.T) {
 	f.Sheet.Delete("xl/worksheets/sheet1.xml")
 	f.Pkg.Store("xl/worksheets/sheet1.xml", fmt.Appendf(nil, `<worksheet xmlns="%s"><sheetData><row r="%d"><c t="s"><v>0</v></c></row></sheetData></worksheet>`, NameSpaceSpreadSheet.Value, TotalRows+1))
 	f.checked = sync.Map{}
+	_, err = f.GetRows("Sheet1")
+	assert.Equal(t, ErrMaxRows, err)
+	// Test get rows with row number over max row number limit after a valid row
+	f = NewFile()
+	f.Sheet.Delete("xl/worksheets/sheet1.xml")
+	f.Pkg.Store("xl/worksheets/sheet1.xml", fmt.Appendf(nil, `<worksheet xmlns="%s"><sheetData><row r="1"><c><v>1</v></c></row><row r="%d"><c><v>2</v></c></row></sheetData></worksheet>`, NameSpaceSpreadSheet.Value, TotalRows+1))
 	_, err = f.GetRows("Sheet1")
 	assert.Equal(t, ErrMaxRows, err)
 }
@@ -153,6 +159,17 @@ func TestRowsError(t *testing.T) {
 	}
 	_, err = f.Rows("SheetN")
 	assert.EqualError(t, err, "sheet SheetN does not exist")
+	assert.NoError(t, f.Close())
+
+	f = NewFile()
+	f.Sheet.Delete("xl/worksheets/sheet1.xml")
+	f.Pkg.Store("xl/worksheets/sheet1.xml", fmt.Appendf(nil, `<worksheet xmlns="%s"><sheetData><row r="%d"/><row r="1"/></sheetData></worksheet>`, NameSpaceSpreadSheet.Value, TotalRows+1))
+	rows, err := f.Rows("Sheet1")
+	assert.NoError(t, err)
+	assert.False(t, rows.Next())
+	assert.False(t, rows.Next())
+	assert.Equal(t, ErrMaxRows, rows.Error())
+	assert.Equal(t, ErrMaxRows, rows.Close())
 	assert.NoError(t, f.Close())
 }
 
@@ -1005,6 +1022,21 @@ func TestCheckRow(t *testing.T) {
 	f.Sheet.Delete("xl/worksheets/sheet1.xml")
 	f.checked.Delete("xl/worksheets/sheet1.xml")
 	assert.EqualError(t, f.SetCellValue("Sheet1", "A1", false), newCellNameToCoordinatesError("-", newInvalidCellNameError("-")).Error())
+	t.Run("with_columns_sorted_in_descending_order", func(t *testing.T) {
+		f := NewFile()
+		f.Sheet.Delete("xl/worksheets/sheet1.xml")
+		f.Pkg.Store("xl/worksheets/sheet1.xml", fmt.Appendf(nil, `<worksheet xmlns="%s"><sheetData><row r="1"><c r="D1"><v>d</v></c><c r="B1"><v>b</v></c></row></sheetData></worksheet>`, NameSpaceSpreadSheet.Value))
+		f.checked = sync.Map{}
+		value, err := f.GetCellValue("Sheet1", "D1")
+		assert.NoError(t, err)
+		assert.Equal(t, "d", value)
+		ws, ok := f.Sheet.Load("xl/worksheets/sheet1.xml")
+		assert.True(t, ok)
+		assert.Len(t, ws.(*xlsxWorksheet).SheetData.Row[0].C, 4)
+		assert.Equal(t, "b", ws.(*xlsxWorksheet).SheetData.Row[0].C[1].V)
+		assert.Equal(t, "d", ws.(*xlsxWorksheet).SheetData.Row[0].C[3].V)
+		assert.NoError(t, f.Close())
+	})
 }
 
 func TestSetRowStyle(t *testing.T) {

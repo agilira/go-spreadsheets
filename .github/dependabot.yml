@@ -1,7 +1,27 @@
+# AGILira Standard Dependabot Configuration
+
 version: 2
 updates:
-
-  - package-ecosystem: "github-actions"
+  - package-ecosystem: "gomod"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "daily"
+      time: "09:00"
+      timezone: "Europe/Rome"
+    # Group updates to reduce PR noise
+    groups:
+      golang:
+        patterns:
+          - "golang.org/x/*"
+      # a dependency belongs to the first group that matches it
+      others:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 5
+    reviewers:
+      - "agilira"
+    assignees:
+      - "agilira"
+    commit-message:
+      prefix: "[chore]"
+      include: "scope"
