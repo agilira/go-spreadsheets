@@ -203,8 +203,13 @@ func OpenReader(r io.Reader, opts ...Options) (*File, error) {
 
 // openReaderAt read data stream from io.ReaderAt and return a populated
 // spreadsheet file.
-func openReaderAt(r io.ReaderAt, size int64, opts ...Options) (*File, error) {
+func openReaderAt(r io.ReaderAt, size int64, opts ...Options) (_ *File, failed error) {
 	f := newFile()
+	defer func() {
+		if failed != nil {
+			f.removeTempFiles() // no one closes a file that did not open
+		}
+	}()
 	f.options = f.getOptions(opts...)
 	if err := f.checkOpenReaderOptions(); err != nil {
 		return nil, err

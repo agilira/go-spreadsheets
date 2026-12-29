@@ -45,6 +45,7 @@ func FuzzOpen(f *testing.F) {
 // TestOpenBroken breaks the workbook one thing at a time: each value of an
 // attribute, each text, each element taken out.
 func TestOpenBroken(t *testing.T) {
+	nothingLeft(t)
 	attribute, text := regexp.MustCompile(`="([^"]*)"`), regexp.MustCompile(`>([^<>]+)<`)
 	element := regexp.MustCompile(`<[^/?][^>]*/>|<[a-zA-Z:0-9]+[^>/]*>[^<]*</[^>]+>`)
 	broken := 0
@@ -75,6 +76,7 @@ func TestOpenBroken(t *testing.T) {
 // TestOpenBrokenRich is TestOpenBroken of a workbook with what a worksheet
 // may have besides cells: each attribute of each kind of element once.
 func TestOpenBrokenRich(t *testing.T) {
+	nothingLeft(t)
 	x := NewFile()
 	assert.NoError(t, x.SetSheetRow("Sheet1", "A1", &[]any{"name", "price", "date"}))
 	for row := 2; row < 5; row++ {
@@ -267,6 +269,7 @@ func useBookWith(book []byte, opts Options) {
 // TestOpenBrokenEncrypted breaks a file with a password one byte at a time,
 // where its parts say their sizes, and cuts it.
 func TestOpenBrokenEncrypted(t *testing.T) {
+	nothingLeft(t)
 	x := NewFile()
 	buf, err := x.WriteToBuffer()
 	assert.NoError(t, err)
@@ -341,5 +344,34 @@ func TestAskedTooMuch(t *testing.T) {
 		assert.Error(t, err, cell)
 	}
 	_, err = OpenReader(bytes.NewReader(nil), Options{UnzipSizeLimit: -1})
+	assert.Error(t, err)
+}
+
+// nothingLeft: when the test is over, no temporary file is.
+func nothingLeft(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("TMP", dir)
+	t.Cleanup(func() {
+		left, err := os.ReadDir(dir)
+		assert.NoError(t, err)
+		assert.Empty(t, len(left), "temporary files left")
+	})
+}
+
+// A file that does not open leaves no temporary file, nor do two parts of
+// one name.
+func TestOpenLeavesNoTemporaryFile(t *testing.T) {
+	nothingLeft(t)
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	for _, part := range [][2]string{{"xl/worksheets/sheet1.xml", strings.Repeat("<a/>", 100)}, {"xl/worksheets/sheet1.xml", strings.Repeat("<b/>", 100)}, {"xl/calcChain.xml", "<broken"}} {
+		p, err := w.Create(part[0])
+		assert.NoError(t, err)
+		_, err = p.Write([]byte(part[1]))
+		assert.NoError(t, err)
+	}
+	assert.NoError(t, w.Close())
+	_, err := OpenReader(bytes.NewReader(b.Bytes()), Options{UnzipSizeLimit: 1 << 22, UnzipXMLSizeLimit: 64})
 	assert.Error(t, err)
 }

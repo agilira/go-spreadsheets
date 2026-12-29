@@ -128,6 +128,9 @@ func (f *File) ReadZipReader(r *zip.Reader) (map[string][]byte, int, error) {
 				}
 				return fail(unzipErr)
 			}
+			if old, again := f.tempFiles.Load(fileName); again { // two parts of one name: the last
+				_ = os.Remove(old.(string))
+			}
 			f.tempFiles.Store(fileName, tempFile)
 			continue
 		}
