@@ -851,7 +851,8 @@ func (f *File) replaceNameSpaceBytes(path string, contentMarshal []byte) []byte 
 	if attrs, ok := f.xmlAttr.Load(path); ok {
 		targetXmlns = []byte(genXMLNamespace(attrs.([]xml.Attr)))
 	}
-	return bytesReplace(contentMarshal, sourceXmlns, bytes.ReplaceAll(targetXmlns, []byte(" mc:Ignorable=\"r\""), []byte{}), -1)
+	// the root is the first: an element kept as it was written may say the same
+	return bytesReplace(contentMarshal, sourceXmlns, bytes.ReplaceAll(targetXmlns, []byte(" mc:Ignorable=\"r\""), []byte{}), 1)
 }
 
 // addNameSpaces provides a function to add an XML attribute by the given

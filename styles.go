@@ -18,6 +18,7 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,12 +31,30 @@ func (f *File) stylesReader() (*xlsxStyleSheet, error) {
 	defer f.readMu.Unlock()
 	if f.Styles == nil {
 		f.Styles = new(xlsxStyleSheet)
-		if err := f.xmlNewDecoder(bytes.NewReader(namespaceStrictToTransitional(f.readXML(defaultXMLPathStyles)))).
+		if err := f.xmlNewDecoder(bytes.NewReader(plainAlternatives(namespaceStrictToTransitional(f.readXML(defaultXMLPathStyles))))).
 			Decode(f.Styles); err != nil && err != io.EOF {
 			return f.Styles, err
 		}
 	}
 	return f.Styles, nil
+}
+
+// alternatives is an element written in more ways, and fallback what is in the
+// last of them, for the programs that know none of the others.
+var (
+	alternatives = regexp.MustCompile(`(?s)<mc:AlternateContent[\s>].*?</mc:AlternateContent>`)
+	fallback     = regexp.MustCompile(`(?s)<mc:Fallback(?:\s[^>]*)?>(.*)</mc:Fallback>`)
+)
+
+// plainAlternatives leaves that alone: fonts and fills go by their place, and
+// one not read would give the cells those of others.
+func plainAlternatives(content []byte) []byte {
+	return alternatives.ReplaceAllFunc(content, func(ways []byte) []byte {
+		if last := fallback.FindSubmatch(ways); last != nil {
+			return last[1]
+		}
+		return nil
+	})
 }
 
 // styleSheetWriter provides a function to save xl/styles.xml after serialize

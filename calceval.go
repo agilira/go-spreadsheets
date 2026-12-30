@@ -173,10 +173,30 @@ type formulaParser struct {
 	depth  int
 }
 
+// lineParts are the texts of a formula, the names in quotes and the columns of
+// tables, which are kept as they are; the colons with the space beside them;
+// and the line ends and the tabs.
+var lineParts = regexp.MustCompile(`"[^"]*"|'[^']*'|\[(?:'.|[^\[\]'])*\]|\s*:\s*|[\n\r\t]`)
+
+// onOneLine is the formula with a space for each line end and tab outside
+// quotes: they part its pieces, as spaces do, and the parser knows spaces
+// alone.
+func onOneLine(formula string) string {
+	if !strings.ContainsAny(formula, "\n\r\t") {
+		return formula
+	}
+	return strings.TrimSpace(lineParts.ReplaceAllStringFunc(formula, func(part string) string {
+		if part = strings.TrimSpace(part); part == "" {
+			return " "
+		}
+		return part
+	}))
+}
+
 // parseFormula reads the formula's tree.
 func parseFormula(formula string) (*formulaNode, error) {
 	ps := efp.ExcelParser()
-	tokens := ps.Parse(foldTables(joinColumns(sheetOnce(formula))))
+	tokens := ps.Parse(foldTables(joinColumns(sheetOnce(onOneLine(formula)))))
 	if tokens == nil {
 		return nil, nil
 	}

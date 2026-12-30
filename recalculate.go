@@ -62,7 +62,7 @@ func (f *File) CheckFormulas(ctx context.Context) ([]FormulaIssue, error) {
 		switch {
 		case met&metUnknown != 0:
 			issue.Calculated, issue.Err = "", whyUnknown(met)
-		case met&metVolatile != 0 || c.V == "" && c.T != "str" || sameResult(c, result):
+		case met&metVolatile != 0 || c.V == "" && c.T != "str" || sameResult(c.T, issue.Stored, result):
 			return
 		}
 		issues = append(issues, issue)
@@ -138,6 +138,9 @@ func (f *File) eachFormula(ctx context.Context, fn func(*xlsxC, FormulaIssue, fo
 					return err
 				}
 				issue := FormulaIssue{Sheet: sheet, Cell: c.R, Formula: formula, Stored: c.V}
+				if c.T == "s" { // kept among the shared texts, as by some programs
+					issue.Stored, _ = f.GetCellValue(sheet, c.R, Options{RawCellValue: true})
+				}
 				issue.Calculated, _ = storedResult(result)
 				fn(c, issue, result, met)
 			}
@@ -224,11 +227,11 @@ func storedResult(v formulaArg) (value, kind string) {
 	return "0", ""
 }
 
-func sameResult(c *xlsxC, v formulaArg) bool {
+func sameResult(as, stored string, v formulaArg) bool {
 	value, kind := storedResult(v)
-	if c.T == "" || c.T == "n" {
-		stored, err := strconv.ParseFloat(c.V, 64)
-		return err == nil && v.Type == ArgNumber && !v.Boolean && math.Abs(stored-v.Number) <= 1e-12*max(1, math.Abs(stored))
+	if as == "" || as == "n" {
+		number, err := strconv.ParseFloat(stored, 64)
+		return err == nil && v.Type == ArgNumber && !v.Boolean && math.Abs(number-v.Number) <= 1e-12*max(1, math.Abs(number))
 	}
-	return kind == c.T && strings.EqualFold(value, c.V)
+	return (kind == as || kind == "str" && as == "s") && strings.EqualFold(value, stored)
 }

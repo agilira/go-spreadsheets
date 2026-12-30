@@ -167,7 +167,7 @@ func (f *File) trimTitles() {
 		return
 	}
 	content = partHeadings.ReplaceAll(partTitles.ReplaceAll(content, nil), nil)
-	f.saveFileList(defaultXMLPathDocPropsApp, content)
+	f.Pkg.Store(defaultXMLPathDocPropsApp, content) // it has its declaration
 }
 
 // sortedBy is a column, or a row, that cells are in order by.

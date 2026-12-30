@@ -13,6 +13,9 @@ package spreadsheets
 
 import (
 	"encoding/xml"
+	"html"
+	"regexp"
+	"strings"
 	"sync"
 )
 
@@ -218,6 +221,38 @@ type xlsxPivotCache struct {
 // not be understood by a consumer.
 type xlsxExtLst struct {
 	Ext string `xml:",innerxml"`
+}
+
+// extTag is the start of an extension.
+var extTag = regexp.MustCompile(`<(?:\w+:)?ext\b[^>]*>`)
+
+// UnmarshalXML keeps the extensions as they are written. The prefixes that the
+// list declares go to each of them: only what is in the list is kept.
+func (l *xlsxExtLst) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	var in struct {
+		Ext string `xml:",innerxml"`
+	}
+	if err := d.DecodeElement(&in, &start); err != nil {
+		return err
+	}
+	l.Ext = in.Ext
+	for _, a := range start.Attr {
+		if a.Name.Space != "xmlns" {
+			continue
+		}
+		declared := " xmlns:" + a.Name.Local + "="
+		l.Ext = extTag.ReplaceAllStringFunc(l.Ext, func(tag string) string {
+			if strings.Contains(tag, declared) {
+				return tag
+			}
+			at := len(tag) - 1
+			if tag[at-1] == '/' {
+				at--
+			}
+			return tag[:at] + declared + `"` + html.EscapeString(a.Value) + `"` + tag[at:]
+		})
+	}
+	return nil
 }
 
 // xlsxExt represents a the future feature data storage area. Each extension

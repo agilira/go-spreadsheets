@@ -1,0 +1,16 @@
+go-spreadsheets v0.1.2 - Files of Others
+========================================
+
+Release Date: 2026-12-30
+Type: Fixes.
+
+FIXED
+-----
+- Formulas written on more lines, or with tabs, are worked out.
+- CheckFormulas compares the text of a result kept among the shared strings.
+- Fonts, fills and other styles written in more ways (AlternateContent) are
+  read, and cells keep their own.
+- A sheet that declares the same namespace again on an element in it is
+  written as sound XML.
+- Prefixes declared on a list of extensions are kept.
+- docProps/app.xml has one XML declaration when its titles are updated.
