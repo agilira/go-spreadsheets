@@ -14149,6 +14149,9 @@ func (fn *formulaFuncs) TEXT(argsList *list.List) formulaArg {
 	if fmtText.Type == ArgError {
 		return fmtText
 	}
+	if fmtText.Value() == "" {
+		return newStringFormulaArg("")
+	}
 	value = emptyAs(value, newNumberFormulaArg(0))
 	cellType := CellTypeNumber
 	if num := value.ToNumber(); num.Type != ArgNumber {

@@ -33,12 +33,12 @@ type xlsxTable struct {
 	TotalsRowCount       int                 `xml:"totalsRowCount,attr,omitempty"`
 	TotalsRowShown       *bool               `xml:"totalsRowShown,attr"`
 	Published            bool                `xml:"published,attr,omitempty"`
-	HeaderRowDxfID       int                 `xml:"headerRowDxfId,attr,omitempty"`
-	DataDxfID            int                 `xml:"dataDxfId,attr,omitempty"`
-	TotalsRowDxfID       int                 `xml:"totalsRowDxfId,attr,omitempty"`
-	HeaderRowBorderDxfID int                 `xml:"headerRowBorderDxfId,attr,omitempty"`
-	TableBorderDxfID     int                 `xml:"tableBorderDxfId,attr,omitempty"`
-	TotalsRowBorderDxfID int                 `xml:"totalsRowBorderDxfId,attr,omitempty"`
+	HeaderRowDxfID       *int                `xml:"headerRowDxfId,attr"`
+	DataDxfID            *int                `xml:"dataDxfId,attr"`
+	TotalsRowDxfID       *int                `xml:"totalsRowDxfId,attr"`
+	HeaderRowBorderDxfID *int                `xml:"headerRowBorderDxfId,attr"`
+	TableBorderDxfID     *int                `xml:"tableBorderDxfId,attr"`
+	TotalsRowBorderDxfID *int                `xml:"totalsRowBorderDxfId,attr"`
 	HeaderRowCellStyle   string              `xml:"headerRowCellStyle,attr,omitempty"`
 	DataCellStyle        string              `xml:"dataCellStyle,attr,omitempty"`
 	TotalsRowCellStyle   string              `xml:"totalsRowCellStyle,attr,omitempty"`
@@ -47,6 +47,7 @@ type xlsxTable struct {
 	SortState            *xlsxSortState      `xml:"sortState"`
 	TableColumns         *xlsxTableColumns   `xml:"tableColumns"`
 	TableStyleInfo       *xlsxTableStyleInfo `xml:"tableStyleInfo"`
+	ExtLst               *xlsxExtLst         `xml:"extLst"`
 }
 
 // xlsxAutoFilter temporarily hides rows based on a filter criteria, which is
@@ -67,7 +68,7 @@ type xlsxAutoFilter struct {
 type xlsxFilterColumn struct {
 	ColID         int                `xml:"colId,attr"`
 	HiddenButton  bool               `xml:"hiddenButton,attr,omitempty"`
-	ShowButton    bool               `xml:"showButton,attr,omitempty"`
+	ShowButton    *bool              `xml:"showButton,attr"`
 	CustomFilters *xlsxCustomFilters `xml:"customFilters"`
 	Filters       *xlsxFilters       `xml:"filters"`
 	ColorFilter   *xlsxColorFilter   `xml:"colorFilter"`
@@ -117,8 +118,8 @@ type xlsxFilter struct {
 // color specified in the criteria, the rows corresponding to those cells are
 // hidden from view.
 type xlsxColorFilter struct {
-	CellColor bool `xml:"cellColor,attr"`
-	DxfID     int  `xml:"dxfId,attr"`
+	CellColor *bool `xml:"cellColor,attr"`
+	DxfID     int   `xml:"dxfId,attr"`
 }
 
 // xlsxDynamicFilter directly maps the dynamicFilter element. This collection
@@ -139,7 +140,7 @@ type xlsxDynamicFilter struct {
 // whose icon does not match the specified criteria, the corresponding rows
 // shall be hidden from view when the filter is applied.
 type xlsxIconFilter struct {
-	IconID  int    `xml:"iconId,attr"`
+	IconID  *int   `xml:"iconId,attr"`
 	IconSet string `xml:"iconSet,attr,omitempty"`
 }
 
@@ -148,7 +149,7 @@ type xlsxIconFilter struct {
 type xlsxTop10 struct {
 	FilterVal float64 `xml:"filterVal,attr,omitempty"`
 	Percent   bool    `xml:"percent,attr,omitempty"`
-	Top       bool    `xml:"top,attr"`
+	Top       *bool   `xml:"top,attr"`
 	Val       float64 `xml:"val,attr,omitempty"`
 }
 
@@ -162,10 +163,10 @@ type xlsxTop10 struct {
 type xlsxDateGroupItem struct {
 	DateTimeGrouping string `xml:"dateTimeGrouping,attr,omitempty"`
 	Day              int    `xml:"day,attr,omitempty"`
-	Hour             int    `xml:"hour,attr,omitempty"`
-	Minute           int    `xml:"minute,attr,omitempty"`
+	Hour             *int   `xml:"hour,attr"`
+	Minute           *int   `xml:"minute,attr"`
 	Month            int    `xml:"month,attr,omitempty"`
-	Second           int    `xml:"second,attr,omitempty"`
+	Second           *int   `xml:"second,attr"`
 	Year             int    `xml:"year,attr,omitempty"`
 }
 
@@ -185,15 +186,16 @@ type xlsxTableColumn struct {
 	TotalsRowFunction  string `xml:"totalsRowFunction,attr,omitempty"`
 	TotalsRowLabel     string `xml:"totalsRowLabel,attr,omitempty"`
 	QueryTableFieldID  int    `xml:"queryTableFieldId,attr,omitempty"`
-	HeaderRowDxfID     int    `xml:"headerRowDxfId,attr,omitempty"`
-	DataDxfID          int    `xml:"dataDxfId,attr,omitempty"`
-	TotalsRowDxfID     int    `xml:"totalsRowDxfId,attr,omitempty"`
+	HeaderRowDxfID     *int   `xml:"headerRowDxfId,attr"`
+	DataDxfID          *int   `xml:"dataDxfId,attr"`
+	TotalsRowDxfID     *int   `xml:"totalsRowDxfId,attr"`
 	HeaderRowCellStyle string `xml:"headerRowCellStyle,attr,omitempty"`
 	DataCellStyle      string `xml:"dataCellStyle,attr,omitempty"`
 	TotalsRowCellStyle string `xml:"totalsRowCellStyle,attr,omitempty"`
 
 	CalculatedColumnFormula *xlsxTableFormula `xml:"calculatedColumnFormula"`
 	TotalsRowFormula        *xlsxTableFormula `xml:"totalsRowFormula"`
+	ExtLst                  *xlsxExtLst       `xml:"extLst"`
 }
 
 // xlsxTableFormula is the formula of a table's column, or of its total.

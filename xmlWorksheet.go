@@ -129,7 +129,7 @@ type xlsxPageSetUp struct {
 	PaperWidth         string   `xml:"paperWidth,attr,omitempty"`
 	Scale              int      `xml:"scale,attr,omitempty"`
 	UseFirstPageNumber bool     `xml:"useFirstPageNumber,attr,omitempty"`
-	UsePrinterDefaults bool     `xml:"usePrinterDefaults,attr,omitempty"`
+	UsePrinterDefaults *bool    `xml:"usePrinterDefaults,attr"`
 	VerticalDPI        string   `xml:"verticalDpi,attr,omitempty"`
 }
 
@@ -140,7 +140,7 @@ type xlsxPageSetUp struct {
 type xlsxPrintOptions struct {
 	XMLName            xml.Name `xml:"printOptions"`
 	GridLines          bool     `xml:"gridLines,attr,omitempty"`
-	GridLinesSet       bool     `xml:"gridLinesSet,attr,omitempty"`
+	GridLinesSet       *bool    `xml:"gridLinesSet,attr"`
 	Headings           bool     `xml:"headings,attr,omitempty"`
 	HorizontalCentered bool     `xml:"horizontalCentered,attr,omitempty"`
 	VerticalCentered   bool     `xml:"verticalCentered,attr,omitempty"`
@@ -199,7 +199,7 @@ type xlsxSheetView struct {
 	TabSelected              bool             `xml:"tabSelected,attr,omitempty"`
 	ShowRuler                *bool            `xml:"showRuler,attr,omitempty"`
 	ShowWhiteSpace           *bool            `xml:"showWhiteSpace,attr"`
-	ShowOutlineSymbols       bool             `xml:"showOutlineSymbols,attr,omitempty"`
+	ShowOutlineSymbols       *bool            `xml:"showOutlineSymbols,attr"`
 	DefaultGridColor         *bool            `xml:"defaultGridColor,attr"`
 	View                     string           `xml:"view,attr,omitempty"`
 	TopLeftCell              string           `xml:"topLeftCell,attr,omitempty"`
@@ -262,8 +262,8 @@ type xlsxOutlinePr struct {
 
 // xlsxPageSetUpPr expresses page setup properties of the worksheet.
 type xlsxPageSetUpPr struct {
-	AutoPageBreaks bool `xml:"autoPageBreaks,attr,omitempty"`
-	FitToPage      bool `xml:"fitToPage,attr,omitempty"`
+	AutoPageBreaks *bool `xml:"autoPageBreaks,attr"`
+	FitToPage      bool  `xml:"fitToPage,attr,omitempty"`
 }
 
 // xlsxCols defines column width and column formatting for one or more columns
@@ -390,10 +390,10 @@ type xlsxCustomSheetView struct {
 	ColorID        int               `xml:"colorId,attr,omitempty"`
 	ShowPageBreaks bool              `xml:"showPageBreaks,attr,omitempty"`
 	ShowFormulas   bool              `xml:"showFormulas,attr,omitempty"`
-	ShowGridLines  bool              `xml:"showGridLines,attr,omitempty"`
-	ShowRowCol     bool              `xml:"showRowCol,attr,omitempty"`
-	OutlineSymbols bool              `xml:"outlineSymbols,attr,omitempty"`
-	ZeroValues     bool              `xml:"zeroValues,attr,omitempty"`
+	ShowGridLines  *bool             `xml:"showGridLines,attr"`
+	ShowRowCol     *bool             `xml:"showRowCol,attr"`
+	OutlineSymbols *bool             `xml:"outlineSymbols,attr"`
+	ZeroValues     *bool             `xml:"zeroValues,attr"`
 	FitToPage      bool              `xml:"fitToPage,attr,omitempty"`
 	PrintArea      bool              `xml:"printArea,attr,omitempty"`
 	Filter         bool              `xml:"filter,attr,omitempty"`
@@ -403,7 +403,7 @@ type xlsxCustomSheetView struct {
 	State          string            `xml:"state,attr,omitempty"`
 	FilterUnique   bool              `xml:"filterUnique,attr,omitempty"`
 	View           string            `xml:"view,attr,omitempty"`
-	ShowRuler      bool              `xml:"showRuler,attr,omitempty"`
+	ShowRuler      *bool             `xml:"showRuler,attr"`
 	TopLeftCell    string            `xml:"topLeftCell,attr,omitempty"`
 }
 
@@ -834,7 +834,7 @@ type decodeX14DataBar struct {
 	MinLength         int         `xml:"minLength,attr"`
 	Border            bool        `xml:"border,attr,omitempty"`
 	Gradient          *bool       `xml:"gradient,attr"`
-	ShowValue         bool        `xml:"showValue,attr,omitempty"`
+	ShowValue         *bool       `xml:"showValue,attr"`
 	Direction         string      `xml:"direction,attr,omitempty"`
 	Cfvo              []*xlsxCfvo `xml:"cfvo"`
 	BorderColor       *xlsxColor  `xml:"borderColor"`
@@ -911,7 +911,7 @@ type xlsx14DataBar struct {
 	MinLength         int         `xml:"minLength,attr"`
 	Border            bool        `xml:"border,attr"`
 	Gradient          bool        `xml:"gradient,attr"`
-	ShowValue         bool        `xml:"showValue,attr,omitempty"`
+	ShowValue         *bool       `xml:"showValue,attr"`
 	Direction         string      `xml:"direction,attr,omitempty"`
 	Cfvo              []*xlsxCfvo `xml:"x14:cfvo"`
 	BorderColor       *xlsxColor  `xml:"x14:borderColor"`

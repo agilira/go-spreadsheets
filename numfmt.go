@@ -5261,6 +5261,9 @@ func (nf *numberFormat) prepareNumberic(value string) {
 // expression. If the given number format is not supported, this will return
 // the original cell value.
 func format(value, numFmt string, date1904 bool, cellType CellType, opts *Options) string {
+	if all := conditionalSections(numFmt); all != nil {
+		value, numFmt = conditionalFormat(all, value, cellType)
+	}
 	p := nfp.NumberFormatParser()
 	nf := numberFormat{opts: opts, section: p.Parse(numFmt), value: value, date1904: date1904, cellType: cellType}
 	nf.number, nf.valueSectionType = nf.getValueSectionType(value)

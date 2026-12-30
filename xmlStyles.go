@@ -162,7 +162,7 @@ type xlsxBorders struct {
 type xlsxBorder struct {
 	DiagonalDown bool      `xml:"diagonalDown,attr,omitempty"`
 	DiagonalUp   bool      `xml:"diagonalUp,attr,omitempty"`
-	Outline      bool      `xml:"outline,attr,omitempty"`
+	Outline      *bool     `xml:"outline,attr"`
 	Left         *xlsxLine `xml:"left"`
 	Right        *xlsxLine `xml:"right"`
 	Top          *xlsxLine `xml:"top"`
@@ -170,6 +170,28 @@ type xlsxBorder struct {
 	Diagonal     *xlsxLine `xml:"diagonal"`
 	Vertical     *xlsxLine `xml:"vertical"`
 	Horizontal   *xlsxLine `xml:"horizontal"`
+}
+
+// UnmarshalXML reads the start and the end, as a Strict file calls them, as
+// the left and the right.
+func (b *xlsxBorder) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type border xlsxBorder
+	in := struct {
+		border
+		Start *xlsxLine `xml:"start"`
+		End   *xlsxLine `xml:"end"`
+	}{}
+	if err := d.DecodeElement(&in, &start); err != nil {
+		return err
+	}
+	*b = xlsxBorder(in.border)
+	if in.Start != nil {
+		b.Left = in.Start
+	}
+	if in.End != nil {
+		b.Right = in.End
+	}
+	return nil
 }
 
 // xlsxCellStyles directly maps the cellStyles element. This element contains
@@ -279,9 +301,9 @@ type xlsxTableStyles struct {
 // should format and display a table.
 type xlsxTableStyle struct {
 	Name              string `xml:"name,attr,omitempty"`
-	Pivot             int    `xml:"pivot,attr"`
-	Count             int    `xml:"count,attr,omitempty"`
-	Table             bool   `xml:"table,attr,omitempty"`
+	Pivot             *bool  `xml:"pivot,attr"`
+	Count             int    `xml:"count,attr"`
+	Table             *bool  `xml:"table,attr"`
 	TableStyleElement string `xml:",innerxml"`
 }
 

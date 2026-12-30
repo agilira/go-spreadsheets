@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -72,9 +73,10 @@ func (f *File) CheckFormulas(ctx context.Context) ([]FormulaIssue, error) {
 
 // Recalculate works out every formula of the workbook and writes its result
 // in its cell, and in the charts the values of their cells, as the file is to
-// be saved. It gives those it cannot work
-// out, left as they were: their results may be old. ctx bounds the time of
-// all; cut short, some results are written and some not.
+// be saved. It gives those it cannot work out, left as they were: their
+// results may be old. Those and the pivot tables are left to the program that
+// opens the file, which is asked for them. ctx bounds the time of all; cut
+// short, some results are written and some not.
 func (f *File) Recalculate(ctx context.Context) ([]FormulaIssue, error) {
 	var issues []FormulaIssue
 	f.clearCalcCache()
@@ -87,10 +89,42 @@ func (f *File) Recalculate(ctx context.Context) ([]FormulaIssue, error) {
 		c.V, c.T = storedResult(result)
 		c.IS = nil
 	})
+	if err == nil && len(issues) > 0 {
+		again := true // Excel keeps results of its own version, however old
+		err = f.SetCalcProps(&CalcPropsOptions{FullCalcOnLoad: &again})
+	}
 	if err == nil {
+		f.refreshPivots()
 		err = f.refreshCharts(ctx)
 	}
 	return issues, err
+}
+
+var (
+	pivotCache   = regexp.MustCompile(`<(?:\w+:)?pivotCacheDefinition\s[^>]*>`)
+	pivotCells   = regexp.MustCompile(`<(?:\w+:)?worksheetSource\s[^>]*>`)
+	pivotAnother = regexp.MustCompile(`\s\w+:id\s*=`) // the cells are another file's
+	pivotAgain   = regexp.MustCompile(`\srefreshOnLoad\s*=\s*(?:"[^"]*"|'[^']*')`)
+)
+
+// refreshPivots has the pivot tables made again from their cells by the
+// program that opens the file: they are not worked out here.
+func (f *File) refreshPivots() {
+	f.Pkg.Range(func(k, _ any) bool {
+		name := k.(string)
+		if !strings.HasPrefix(name, "xl/pivotCache/pivotCacheDefinition") {
+			return true
+		}
+		was := f.readXML(name)
+		if source := pivotCells.Find(was); source == nil || pivotAnother.Match(source) {
+			return true
+		}
+		if at := pivotCache.FindIndex(was); at != nil { // the first is the root
+			tag := pivotAgain.ReplaceAll(was[at[0]:at[1]-1], nil)
+			f.Pkg.Store(name, slices.Concat(was[:at[0]], tag, []byte(` refreshOnLoad="1">`), was[at[1]:]))
+		}
+		return true
+	})
 }
 
 func whyUnknown(met uint8) error {

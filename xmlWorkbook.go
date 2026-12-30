@@ -43,7 +43,7 @@ type xlsxWorkbook struct {
 	XMLName                xml.Name                 `xml:"http://schemas.openxmlformats.org/spreadsheetml/2006/main workbook"`
 	Conformance            string                   `xml:"conformance,attr,omitempty"`
 	FileVersion            *xlsxFileVersion         `xml:"fileVersion"`
-	FileSharing            *xlsxExtLst              `xml:"fileSharing"`
+	FileSharing            *xlsxInnerXML            `xml:"fileSharing"`
 	WorkbookPr             *xlsxWorkbookPr          `xml:"workbookPr"`
 	AlternateContent       *xlsxAlternateContent    `xml:"mc:AlternateContent"`
 	DecodeAlternateContent *xlsxInnerXML            `xml:"http://schemas.openxmlformats.org/markup-compatibility/2006 AlternateContent"`
@@ -54,12 +54,12 @@ type xlsxWorkbook struct {
 	ExternalReferences     *xlsxExternalReferences  `xml:"externalReferences"`
 	DefinedNames           *xlsxDefinedNames        `xml:"definedNames"`
 	CalcPr                 *xlsxCalcPr              `xml:"calcPr"`
-	OleSize                *xlsxExtLst              `xml:"oleSize"`
+	OleSize                *xlsxInnerXML            `xml:"oleSize"`
 	CustomWorkbookViews    *xlsxCustomWorkbookViews `xml:"customWorkbookViews"`
 	PivotCaches            *xlsxPivotCaches         `xml:"pivotCaches"`
-	SmartTagPr             *xlsxExtLst              `xml:"smartTagPr"`
+	SmartTagPr             *xlsxInnerXML            `xml:"smartTagPr"`
 	SmartTagTypes          *xlsxExtLst              `xml:"smartTagTypes"`
-	WebPublishing          *xlsxExtLst              `xml:"webPublishing"`
+	WebPublishing          *xlsxInnerXML            `xml:"webPublishing"`
 	FileRecoveryPr         *xlsxFileRecoveryPr      `xml:"fileRecoveryPr"`
 	WebPublishObjects      *xlsxExtLst              `xml:"webPublishObjects"`
 	ExtLst                 *xlsxExtLst              `xml:"extLst"`
@@ -297,7 +297,26 @@ type xlsxFallback struct {
 
 // xlsxInnerXML holds parts of XML content currently not unmarshal.
 type xlsxInnerXML struct {
-	Content string `xml:",innerxml"`
+	Attrs   []xml.Attr `xml:",any,attr"`
+	Content string     `xml:",innerxml"`
+}
+
+// UnmarshalXML keeps the element as it is written, with the attributes that
+// need no prefix.
+func (x *xlsxInnerXML) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	var in struct {
+		Content string `xml:",innerxml"`
+	}
+	if err := d.DecodeElement(&in, &start); err != nil {
+		return err
+	}
+	x.Content, x.Attrs = in.Content, nil
+	for _, a := range start.Attr {
+		if a.Name.Space == "" && a.Name.Local != "xmlns" {
+			x.Attrs = append(x.Attrs, a)
+		}
+	}
+	return nil
 }
 
 // decodeExtLst defines the structure used to parse the extLst element

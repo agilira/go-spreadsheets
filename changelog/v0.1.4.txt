@@ -1,0 +1,27 @@
+go-spreadsheets v0.1.4 - What Others Wrote
+==========================================
+
+Release Date: 2026-12-30
+Type: Fixes.
+
+FIXED
+-----
+- Tables keep their formats with the number 0, their extensions, such as the
+  description, and the filters by colour, icon, first values and hour.
+- Settings that are on unless a file says no stay off: automatic page breaks,
+  outline symbols, the button of a filter, the outline of a border.
+- The write reservation of a workbook, scenarios and consolidated data keep
+  their attributes.
+- UnsetConditionalFormat leaves the other rules as they are written.
+- Strict files keep the left and right borders.
+- A cell written where a function goes, B11(A1:A3), is #REF!. It left all the
+  formulas after it unknown.
+- A day written over a formula takes its place. The formula stayed.
+- Recalculate leaves the charts of pivot tables as they are: it drew their
+  grand total too. It has the pivot tables made again when the file is opened.
+- Table styles keep what they are for: tables, pivot tables or neither.
+- The conditions of a number format, [>=1000]0.0,"K";0, choose how a number is
+  shown, in GetCellValue and in TEXT. They were left out.
+- TEXT with an empty format gives an empty text.
+- After Recalculate, a file with formulas it cannot work out asks Excel for
+  them as it is opened.

@@ -133,7 +133,7 @@ func (ws *xlsxWorksheet) setSheetProps(opts *SheetPropsOptions) {
 	}
 	if opts.AutoPageBreaks != nil {
 		preparePageSetUpPr(ws)
-		ws.SheetPr.PageSetUpPr.AutoPageBreaks = *opts.AutoPageBreaks
+		ws.SheetPr.PageSetUpPr.AutoPageBreaks = opts.AutoPageBreaks
 	}
 	if opts.FitToPage != nil {
 		preparePageSetUpPr(ws)
@@ -201,7 +201,9 @@ func (f *File) GetSheetProps(sheet string) (SheetPropsOptions, error) {
 			opts.Published = ws.SheetPr.Published
 		}
 		if ws.SheetPr.PageSetUpPr != nil {
-			opts.AutoPageBreaks = boolPtr(ws.SheetPr.PageSetUpPr.AutoPageBreaks)
+			if ws.SheetPr.PageSetUpPr.AutoPageBreaks != nil {
+				opts.AutoPageBreaks = ws.SheetPr.PageSetUpPr.AutoPageBreaks
+			}
 			opts.FitToPage = boolPtr(ws.SheetPr.PageSetUpPr.FitToPage)
 		}
 		if ws.SheetPr.OutlinePr != nil {

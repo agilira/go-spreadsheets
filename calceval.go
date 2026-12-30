@@ -975,6 +975,13 @@ func valueRank(v formulaArg) int {
 // placeResults are the functions that may give a place of a worksheet.
 var placeResults = map[string]bool{"INDEX": true, "OFFSET": true, "INDIRECT": true, "XLOOKUP": true, "IF": true, "CHOOSE": true, "IFS": true, "SWITCH": true}
 
+// calledCell tells whether what is called as a function is a cell: a cell never
+// holds one.
+func calledCell(name string) bool {
+	_, _, err := CellNameToCoordinates(name[strings.LastIndexByte(name, '!')+1:])
+	return err == nil
+}
+
 // function is the value of a function: its arguments made as it takes
 // them, then calc.go's own.
 func (e formulaEval) function(n *formulaNode) formulaArg {
@@ -994,6 +1001,9 @@ func (e formulaEval) function(n *formulaNode) formulaArg {
 		}
 	}
 	if !knownFunctions()[name] { // said whatever its arguments are
+		if calledCell(name) {
+			return newErrorFormulaArg(formulaErrorREF, formulaErrorREF)
+		}
 		e.ctx.met |= metUnknown
 	}
 	live := e.ctx.live

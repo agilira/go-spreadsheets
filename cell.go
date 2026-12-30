@@ -249,6 +249,12 @@ func (f *File) setCellTimeFunc(sheet, cell string, value time.Time) error {
 	if isNum, err = c.setCellTime(value, date1904); err != nil {
 		return err
 	}
+	ws.mu.Lock()
+	err = f.removeFormula(c, ws, sheet)
+	ws.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	if isNum {
 		_ = f.setDefaultTimeStyle(sheet, cell, getTimeNumFmt(value))
 	}

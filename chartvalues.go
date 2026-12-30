@@ -25,6 +25,9 @@ var (
 	chartCount  = regexp.MustCompile(`<((?:\w+:)?)ptCount\s+val="(\d+)"\s*(?:/>|>\s*</(?:\w+:)?ptCount>)`)
 	chartLevel  = regexp.MustCompile(`(?s)(<(?:\w+:)?lvl>)(.*?)(</(?:\w+:)?lvl>)`)
 	chartIndex  = regexp.MustCompile(`\bidx="(\d+)"`)
+	// chartPivot is in a chart of a pivot table: it draws what that one has,
+	// without its totals.
+	chartPivot  = regexp.MustCompile(`<(?:\w+:)?pivotSource[\s>]`)
 	chartHidden = regexp.MustCompile(`<(?:\w+:)?plotVisOnly\s+val="(?:0|false)"`)
 )
 
@@ -39,6 +42,9 @@ func (f *File) refreshCharts(ctx context.Context) error {
 	})
 	for _, name := range names {
 		was := f.readXML(name)
+		if chartPivot.Match(was) {
+			continue
+		}
 		all := chartHidden.Match(was)
 		now := chartCopy.ReplaceAllFunc(was, func(found []byte) []byte {
 			if ctx.Err() != nil {
