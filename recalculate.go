@@ -71,7 +71,8 @@ func (f *File) CheckFormulas(ctx context.Context) ([]FormulaIssue, error) {
 }
 
 // Recalculate works out every formula of the workbook and writes its result
-// in its cell, as the file is to be saved. It gives those it cannot work
+// in its cell, and in the charts the values of their cells, as the file is to
+// be saved. It gives those it cannot work
 // out, left as they were: their results may be old. ctx bounds the time of
 // all; cut short, some results are written and some not.
 func (f *File) Recalculate(ctx context.Context) ([]FormulaIssue, error) {
@@ -86,6 +87,9 @@ func (f *File) Recalculate(ctx context.Context) ([]FormulaIssue, error) {
 		c.V, c.T = storedResult(result)
 		c.IS = nil
 	})
+	if err == nil {
+		err = f.refreshCharts(ctx)
+	}
 	return issues, err
 }
 
