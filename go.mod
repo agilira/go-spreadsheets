@@ -1,6 +1,6 @@
 module github.com/agilira/go-spreadsheets
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/richardlehane/mscfb v1.0.7
@@ -8,10 +8,10 @@ require (
 	github.com/tiendc/go-deepcopy v1.7.2
 	github.com/xuri/efp v0.0.1
 	github.com/xuri/nfp v0.0.2-0.20250530014748-2ddeb826f9a9
-	golang.org/x/crypto v0.53.0
-	golang.org/x/image v0.38.0
-	golang.org/x/net v0.56.0
-	golang.org/x/text v0.39.0
+	golang.org/x/crypto v0.62.0
+	golang.org/x/image v0.49.0
+	golang.org/x/net v0.65.0
+	golang.org/x/text v0.45.0
 )
 
 require (
