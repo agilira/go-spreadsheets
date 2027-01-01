@@ -15,7 +15,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"strconv"
-	"strings"
 )
 
 // ChartType is the type of supported chart types.
@@ -1263,16 +1262,17 @@ func (f *File) AddChart(sheet, cell string, chart *Chart, combo ...*Chart) error
 	if err != nil {
 		return err
 	}
+	if _, _, err = CellNameToCoordinates(cell); err != nil {
+		return err
+	}
 	opts, comboCharts, err := f.getChartOptions(chart, combo)
 	if err != nil {
 		return err
 	}
 	// Add first picture for given sheet, create xl/drawings/ and xl/drawings/_rels/ folder.
-	drawingID := f.countDrawings() + 1
-	chartID := f.countCharts() + 1
-	drawingXML := "xl/drawings/drawing" + strconv.Itoa(drawingID) + ".xml"
-	drawingID, drawingXML = f.prepareDrawing(ws, drawingID, sheet, drawingXML)
-	drawingRels := "xl/drawings/_rels/drawing" + strconv.Itoa(drawingID) + ".xml.rels"
+	chartID := f.lastChart() + 1
+	drawingXML := f.prepareDrawing(ws, sheet)
+	drawingRels := drawingRelsOf(drawingXML)
 	drawingRID := f.addRels(drawingRels, SourceRelationshipChart, "../charts/chart"+strconv.Itoa(chartID)+".xml", "")
 	err = f.addDrawingChart(sheet, drawingXML, cell, int(opts.Dimension.Width), int(opts.Dimension.Height), drawingRID, &opts.Format)
 	if err != nil {
@@ -1282,7 +1282,7 @@ func (f *File) AddChart(sheet, cell string, chart *Chart, combo ...*Chart) error
 	if err = f.addContentTypePart(chartID, "chart"); err != nil {
 		return err
 	}
-	_ = f.addContentTypePart(drawingID, "drawings")
+	_ = f.addDrawingType(drawingXML)
 	f.addSheetNameSpace(sheet, SourceRelationship)
 	return err
 }
@@ -1321,8 +1321,8 @@ func (f *File) AddChartSheet(sheet string, chart *Chart, combo ...*Chart) error 
 	path := "xl/chartsheets/sheet" + strconv.Itoa(sheetID) + ".xml"
 	f.sheetMap[sheet] = path
 	f.Sheet.Store(path, nil)
-	drawingID := f.countDrawings() + 1
-	chartID := f.countCharts() + 1
+	drawingID := f.lastDrawing() + 1
+	chartID := f.lastChart() + 1
 	drawingXML := "xl/drawings/drawing" + strconv.Itoa(drawingID) + ".xml"
 	f.prepareChartSheetDrawing(&cs, drawingID, sheet)
 	drawingRels := "xl/drawings/_rels/drawing" + strconv.Itoa(drawingID) + ".xml.rels"
@@ -1386,22 +1386,20 @@ func (f *File) DeleteChart(sheet, cell string) error {
 	if ws.Drawing == nil {
 		return err
 	}
-	drawingXML := strings.ReplaceAll(f.getSheetRelationshipsTargetByID(sheet, ws.Drawing.RID), "..", "xl")
-	_, err = f.deleteDrawing(col, row, drawingXML, "Chart")
-	return err
-}
-
-// countCharts provides a function to get chart files count storage in the
-// folder xl/charts.
-func (f *File) countCharts() int {
-	count := 0
-	f.Pkg.Range(func(k, v interface{}) bool {
-		if strings.Contains(k.(string), "xl/charts/chart") {
-			count++
+	part := drawingPart(f.getSheetRelationshipsTargetByID(sheet, ws.Drawing.RID))
+	if part == "" {
+		return nil
+	}
+	delRID, err := f.deleteDrawing(col, row, part, "Chart")
+	if err != nil {
+		return err
+	}
+	for _, rID := range delRID {
+		if err := f.dropChart(drawingRelsOf(part), rID); err != nil {
+			return err
 		}
-		return true
-	})
-	return count
+	}
+	return nil
 }
 
 // ptToEMUs provides a function to convert pt to EMUs, 1 pt = 12700 EMUs. The

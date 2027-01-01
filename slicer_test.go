@@ -389,7 +389,9 @@ func TestSlicer(t *testing.T) {
 		Name:  "Table1",
 		Range: "A1:D5",
 	}))
-	f.Pkg.Store("xl/drawings/drawing2.xml", MacintoshCyrillicCharset)
+	assert.NoError(t, f.AddShape("Sheet1", &Shape{Cell: "E1", Type: "rect"}))
+	f.Drawings.Delete("xl/drawings/drawing1.xml")
+	f.Pkg.Store("xl/drawings/drawing1.xml", MacintoshCyrillicCharset)
 	assert.EqualError(t, f.AddSlicer("Sheet1", &SlicerOptions{
 		Name:       "Column1",
 		Cell:       "E1",

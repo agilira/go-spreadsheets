@@ -59,7 +59,7 @@ func TestChartOfLabelsOnLevels(t *testing.T) {
 
 // What is not cells of a sheet there stays as it is.
 func TestChartOfOtherThings(t *testing.T) {
-	for _, ref := range []string{"[1]Sheet1!$B$2:$B$4", "Gone!$B$2:$B$4", "Sheet1!Sales", "(Sheet1!$B$2,Sheet1!$B$4)", "Sheet1!$B:$B", "#REF!", "Sheet1!$A$2:$B$4"} {
+	for _, ref := range []string{"[1]Sheet1!$B$2:$B$4", "Gone!$B$2:$B$4", "Sheet1!Sales", "(Sheet1!$B$2,Sheet1!$B$4)", "#REF!", "Sheet1!$A$2:$B$4"} {
 		chart := aChart + `<c:numRef><c:f>` + ref + `</c:f><c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>7</c:v></c:pt></c:numCache></c:numRef></c:chart></c:chartSpace>`
 		assert.Equal(t, chart, chartAfter(t, chart, func(*File) {}), ref)
 	}

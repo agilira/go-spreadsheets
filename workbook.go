@@ -399,6 +399,11 @@ func (f *File) addContentTypePart(index int, contentType string) error {
 			return err
 		}
 	}
+	return f.addOverride(partNames[contentType], contentTypes[contentType])
+}
+
+// addOverride says what a part is, unless the file says it already.
+func (f *File) addOverride(part, contentType string) error {
 	content, err := f.contentTypesReader()
 	if err != nil {
 		return err
@@ -406,13 +411,13 @@ func (f *File) addContentTypePart(index int, contentType string) error {
 	content.mu.Lock()
 	defer content.mu.Unlock()
 	for _, v := range content.Overrides {
-		if v.PartName == partNames[contentType] {
+		if v.PartName == part {
 			return err
 		}
 	}
 	content.Overrides = append(content.Overrides, xlsxOverride{
-		PartName:    partNames[contentType],
-		ContentType: contentTypes[contentType],
+		PartName:    part,
+		ContentType: contentType,
 	})
 	return f.setContentTypePartRelsExtensions()
 }

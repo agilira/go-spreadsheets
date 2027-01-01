@@ -9,6 +9,7 @@ import (
 	"html"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -281,23 +282,23 @@ func (f *File) removeOrphans(relsPath string) {
 		if part == "" || asked[part] {
 			continue
 		}
-		f.Pkg.Delete(part)
-		f.Drawings.Delete(part)
-		delete(f.Comments, part)
-		delete(f.VMLDrawing, part)
-		delete(f.DecodeVMLDrawing, part)
-		if content, err := f.contentTypesReader(); err == nil {
-			content.mu.Lock()
-			for i, o := range content.Overrides {
-				if o.PartName == "/"+part {
-					content.Overrides = append(content.Overrides[:i], content.Overrides[i+1:]...)
-					break
-				}
-			}
-			content.mu.Unlock()
-		}
-		f.removeOrphans(path.Dir(part) + "/_rels/" + path.Base(part) + ".rels")
+		f.dropPart(part)
 	}
+}
+
+// dropPart takes a part out of the file, with those only it asks for.
+func (f *File) dropPart(part string) {
+	f.Pkg.Delete(part)
+	f.Drawings.Delete(part)
+	delete(f.Comments, part)
+	delete(f.VMLDrawing, part)
+	delete(f.DecodeVMLDrawing, part)
+	if content, err := f.contentTypesReader(); err == nil {
+		content.mu.Lock()
+		content.Overrides = slices.DeleteFunc(content.Overrides, func(o xlsxOverride) bool { return o.PartName == "/"+part })
+		content.mu.Unlock()
+	}
+	f.removeOrphans(path.Dir(part) + "/_rels/" + path.Base(part) + ".rels")
 }
 
 // partOf is the part a relationship of a part in the folder from asks for,

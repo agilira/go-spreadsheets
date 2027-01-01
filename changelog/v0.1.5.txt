@@ -1,0 +1,37 @@
+go-spreadsheets v0.1.5 - Charts With Their Values
+=================================================
+
+Release Date: 2027-01-01
+Type: Features and fixes.
+
+ADDED
+-----
+- GetDrawn gives the charts, the pictures and the shapes of a sheet: where each
+  one begins and ends, and the part of the file a chart is in.
+
+FIXED
+-----
+- A chart made by AddChart gets the values of its cells from Recalculate: a
+  program that does not read the cells drew it empty.
+- Days and numbers along a chart are written as such, in the format of their
+  cells, and the points of a scatter chart are where their numbers say. They
+  were names. Recalculate looks again at which of the two the cells have.
+- The values of a chart of whole columns or rows, as A:A, follow the cells.
+- Cells under a merged one have no value of their own in a chart.
+- A chart with the positioning oneCell ends where its size says. Its end was in
+  its first cell, and some programs drew it no larger than that.
+- DeleteChart takes the chart out of the file too, and leaves the shapes of the
+  same cell, the groups, and what another chart has as well.
+- A chart added after another was taken out does not take the place of one that
+  is left.
+- A chart, a picture, a shape or a slicer added after a sheet with drawings was
+  deleted could be written over the drawing of another sheet.
+- The same things can be added to a sheet whose drawing has a name with no
+  number in it.
+- Charts are written in the order of the schema, with what their kind has. One
+  of 3D lines still lacks its third axis.
+- DeletePicture works in a sheet that names its drawing from the root of the file.
+- Pictures added to many sheets at once no longer end in the same drawing.
+- AddChart with a cell that is none leaves the sheet as it was.
+- A drawing with the same relationship written twice no longer panics, and the
+  drawings of strict files are read.

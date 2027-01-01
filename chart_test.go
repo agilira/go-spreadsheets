@@ -63,7 +63,7 @@ func TestChartSize(t *testing.T) {
 	newFile, err := OpenReader(&buffer)
 	assert.NoError(t, err)
 
-	chartsNum := newFile.countCharts()
+	chartsNum := newFile.lastChart()
 	if !assert.Equal(t, 1, chartsNum, "Expected 1 chart, actual %d", chartsNum) {
 		t.FailNow()
 	}
@@ -606,7 +606,7 @@ func TestChartWithLogarithmicBase(t *testing.T) {
 
 	// Check the number of charts
 	expectedChartsCount := 6
-	chartsNum := newFile.countCharts()
+	chartsNum := newFile.lastChart()
 	if !assert.Equal(t, expectedChartsCount, chartsNum,
 		"Expected %d charts, actual %d", expectedChartsCount, chartsNum) {
 		t.FailNow()

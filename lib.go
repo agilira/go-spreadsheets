@@ -715,6 +715,7 @@ func namespaceStrictToTransitional(content []byte) []byte {
 		StrictNameSpaceDocumentPropertiesVariantTypes: NameSpaceDocumentPropertiesVariantTypes.Value,
 		StrictNameSpaceDrawingMLMain:                  NameSpaceDrawingMLMain,
 		StrictNameSpaceExtendedProperties:             NameSpaceExtendedProperties,
+		StrictNameSpaceDrawingMLSpreadSheet:           NameSpaceDrawingMLSpreadSheet.Value,
 		StrictNameSpaceSpreadSheet:                    NameSpaceSpreadSheet.Value,
 		StrictSourceRelationship:                      SourceRelationship.Value,
 		StrictSourceRelationshipChart:                 SourceRelationshipChart,

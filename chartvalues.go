@@ -24,7 +24,9 @@ var (
 	chartPoints = regexp.MustCompile(`(?s)<((?:\w+:)?)pt\s([^<>]*)>\s*<(?:\w+:)?v>([^<]*)</(?:\w+:)?v>\s*</(?:\w+:)?pt>`)
 	chartCount  = regexp.MustCompile(`<((?:\w+:)?)ptCount\s+val="(\d+)"\s*(?:/>|>\s*</(?:\w+:)?ptCount>)`)
 	chartLevel  = regexp.MustCompile(`(?s)(<(?:\w+:)?lvl>)(.*?)(</(?:\w+:)?lvl>)`)
-	chartIndex  = regexp.MustCompile(`\bidx="(\d+)"`)
+	// chartNames are the names along a chart, or its points, with their copy.
+	chartNames = regexp.MustCompile(`(?s)(<(?:\w+:)?(?:cat|xVal)>\s*)<((?:\w+:)?)(num|str)Ref>\s*(<(?:\w+:)?f(?:\s[^<>]*)?>([^<]+)</(?:\w+:)?f>)\s*<(?:\w+:)?(?:num|str)Cache>.*?</(?:\w+:)?(?:num|str)Cache>\s*</(?:\w+:)?(?:num|str)Ref>`)
+	chartIndex = regexp.MustCompile(`\bidx="(\d+)"`)
 	// chartPivot is in a chart of a pivot table: it draws what that one has,
 	// without its totals.
 	chartPivot  = regexp.MustCompile(`<(?:\w+:)?pivotSource[\s>]`)
@@ -46,7 +48,7 @@ func (f *File) refreshCharts(ctx context.Context) error {
 			continue
 		}
 		all := chartHidden.Match(was)
-		now := chartCopy.ReplaceAllFunc(was, func(found []byte) []byte {
+		now := chartCopy.ReplaceAllFunc(chartNames.ReplaceAllFunc(was, f.namesOrNumbers), func(found []byte) []byte {
 			if ctx.Err() != nil {
 				return found
 			}
@@ -66,25 +68,44 @@ func (f *File) refreshCharts(ctx context.Context) error {
 	return nil
 }
 
+// namesOrNumbers writes the names along a chart as names, and the numbers as
+// numbers, when their cells have the other now: their copy is then to be filled
+// in.
+func (f *File) namesOrNumbers(found []byte) []byte {
+	m := chartNames.FindSubmatch(found)
+	before, p, kind, written := string(m[1]), string(m[2]), string(m[3]), string(m[4])
+	ref := html.UnescapeString(string(m[5]))
+	numbers, texts := f.whatIsIn(ref)
+	format := ""
+	switch {
+	case kind == "num" && texts:
+		kind = "str"
+	case kind == "str" && numbers && !texts:
+		kind, format = "num", "<"+p+"formatCode>"+formulaEscaper.Replace(f.newNumCache(ref).FormatCode)+"</"+p+"formatCode>"
+	default:
+		return found
+	}
+	return []byte(before + "<" + p + kind + "Ref>" + written + "<" + p + kind + "Cache>" + format + "<" + p + `ptCount val="0"/></` + p + kind + "Cache></" + p + kind + "Ref>")
+}
+
 // chartValues is the inside of a copy with the values of the cells of ref;
 // all, of the hidden ones too. ok is false when they are no row or column of a
 // sheet there is.
 func (f *File) chartValues(ref, kind, was string, all bool) (string, bool) {
-	sides, end := referenceAt(ref, 0)
-	if len(sides) == 0 || end != len(ref) || sides[0].sheet == "" {
+	sheet, area := chartArea(ref)
+	if sheet == "" {
 		return "", false
 	}
-	area, err := cellRefsToCoordinates(cornersOf(sides))
-	ws, e := f.workSheetReader(sides[0].sheet)
-	if err != nil || e != nil {
+	ws, err := f.workSheetReader(sheet)
+	if err != nil {
 		return "", false
 	}
-	_ = sortCoordinates(area)
+	area = ws.filledPart(area)
 	levels := len(chartLevel.FindAllString(was, -1))
 	wide, tall := area[2]-area[0]+1, area[3]-area[1]+1
 	switch {
 	case kind != "multiLvlStr" && (wide == 1 || tall == 1):
-		return f.chartLine(ws, sides[0].sheet, area, kind, was, was, all)
+		return f.chartLine(ws, sheet, area, kind, was, was, all)
 	case kind != "multiLvlStr" || levels != wide && levels != tall:
 		return "", false
 	}
@@ -97,7 +118,7 @@ func (f *File) chartValues(ref, kind, was string, all bool) (string, bool) {
 			line[1], line[3] = area[3]-level, area[3]-level
 		}
 		level++
-		points, done := f.chartLine(ws, sides[0].sheet, line, kind, m[2], was, all)
+		points, done := f.chartLine(ws, sheet, line, kind, m[2], was, all)
 		ok = ok && done
 		return m[1] + points + m[3]
 	})
@@ -207,7 +228,7 @@ func sameNumber(a, b string) bool {
 // numbers, or a text as it is shown. there is false for an empty cell.
 func (f *File) chartValue(sheet string, col, row int, number bool) (value string, there bool) {
 	cell, err := CoordinatesToCellName(col, row)
-	if err != nil {
+	if err != nil || f.isCovered(sheet, cell) {
 		return "", false
 	}
 	value, err = f.GetCellValue(sheet, cell, Options{RawCellValue: number})
@@ -218,4 +239,198 @@ func (f *File) chartValue(sheet string, col, row int, number bool) (value string
 		return "0", true
 	}
 	return value, true
+}
+
+// newNumCache and newStrRef have a copy with nothing in it yet: Recalculate
+// writes there the values of the cells, for who does not read them. The
+// numbers are shown as the first cell of ref shows its own.
+func (f *File) newNumCache(ref string) *cNumCache {
+	n := &cNumCache{FormatCode: "General", PtCount: &attrValInt{Val: intPtr(0)}}
+	if sheet, area := chartArea(ref); sheet != "" {
+		cell, _ := CoordinatesToCellName(area[0], area[1])
+		if code := f.formatOf(sheet, cell); code != "" {
+			n.FormatCode = code
+		}
+	}
+	return n
+}
+
+func newStrRef(ref string) *cStrRef {
+	r := &cStrRef{F: ref}
+	if sheet, _ := chartArea(ref); sheet != "" {
+		r.StrCache = &cStrCache{PtCount: &attrValInt{Val: intPtr(0)}}
+	}
+	return r
+}
+
+// newCat is where the points of a chart are, numbers or days, or what they are
+// named.
+func (f *File) newCat(ref string) *cCat {
+	if numbers, texts := f.whatIsIn(ref); numbers && !texts {
+		return &cCat{NumRef: &cNumRef{F: ref, NumCache: f.newNumCache(ref)}}
+	}
+	return &cCat{StrRef: newStrRef(ref)}
+}
+
+// chartArea is the sheet and the cells, from column and row to column and row,
+// that a chart's reference names; "" for one of no sheet, as a name written
+// there.
+func chartArea(ref string) (sheet string, area []int) {
+	sides, end := referenceAt(ref, 0)
+	if len(sides) == 0 || end != len(ref) || sides[0].sheet == "" {
+		return "", nil
+	}
+	first, last := cornersOf(sides)
+	switch sideShape(first) { // whole columns, whole rows
+	case "A":
+		first, last = first+"1", last+strconv.Itoa(TotalRows)
+	case "1":
+		first, last = "A"+first, lastColumn+last
+	}
+	area, err := cellRefsToCoordinates(first, last)
+	if err != nil {
+		return "", nil
+	}
+	_ = sortCoordinates(area)
+	return sides[0].sheet, area
+}
+
+// mostLooked is how many cells are looked at to tell numbers from names.
+const mostLooked = 100_000
+
+// lastColumn is the last column a sheet has.
+const lastColumn = "XFD"
+
+// whatIsIn says whether the cells of ref have numbers, and texts, of the first
+// ones with something in them.
+func (f *File) whatIsIn(ref string) (numbers, texts bool) {
+	sheet, area := chartArea(ref)
+	if sheet == "" {
+		return false, false
+	}
+	ws, err := f.workSheetReader(sheet)
+	if err != nil {
+		return false, false
+	}
+	for _, at := range ws.filledIn(area, mostLooked) {
+		number, text := f.kindAt(sheet, at[0], at[1])
+		numbers, texts = numbers || number, texts || text
+	}
+	return numbers, texts
+}
+
+// filledPart is the area up to the last row, or the last column, with something
+// in it, when it goes on to the end of the sheet.
+func (ws *xlsxWorksheet) filledPart(area []int) []int {
+	out := slices.Clone(area)
+	if area[3] < TotalRows && area[2] < MaxColumns {
+		return out
+	}
+	wide, tall := ws.filledTo()
+	if area[3] == TotalRows {
+		out[3] = max(area[1], tall)
+	}
+	if area[2] == MaxColumns {
+		out[2] = max(area[0], wide)
+	}
+	return out
+}
+
+// filledTo is the last column and the last row with something in them.
+func (ws *xlsxWorksheet) filledTo() (wide, tall int) {
+	for _, row := range ws.SheetData.Row {
+		for _, c := range row.C {
+			if c.V == "" && c.IS == nil && c.F == nil {
+				continue
+			}
+			tall = max(tall, row.R)
+			if col, _, err := CellNameToCoordinates(c.R); err == nil {
+				wide = max(wide, col)
+			}
+		}
+	}
+	return wide, tall
+}
+
+// filledIn are the column and the row of the cells of an area that have a
+// value, the first ones up to most: those of a whole column are few.
+func (ws *xlsxWorksheet) filledIn(area []int, most int) (out [][2]int) {
+	for _, row := range ws.SheetData.Row {
+		if !within(row.R, area[1], area[3]) {
+			continue
+		}
+		for _, c := range row.C {
+			if c.V == "" && c.IS == nil {
+				continue
+			}
+			col, _, err := CellNameToCoordinates(c.R)
+			if err != nil || !within(col, area[0], area[2]) {
+				continue
+			}
+			if out = append(out, [2]int{col, row.R}); len(out) == most {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+func within(n, first, last int) bool { return first <= n && n <= last }
+
+// kindAt: what the cell has is a number, or a text; neither for one that has
+// nothing, an error, or a formula with no result yet.
+func (f *File) kindAt(sheet string, col, row int) (number, text bool) {
+	cell, _ := CoordinatesToCellName(col, row)
+	value, err := f.GetCellValue(sheet, cell, Options{RawCellValue: true})
+	kind, _ := f.GetCellType(sheet, cell)
+	if err != nil || value == "" || kind == CellTypeError {
+		return false, false
+	}
+	_, err = strconv.ParseFloat(value, 64)
+	number = err == nil && (kind == CellTypeUnset || kind == CellTypeNumber)
+	return number, !number
+}
+
+// isCovered: the cell is under a merged one, and not its first: it has nothing
+// of its own.
+func (f *File) isCovered(sheet, cell string) bool {
+	ws, err := f.workSheetReader(sheet)
+	if err != nil {
+		return false
+	}
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	first, err := ws.mergeCellsParser(cell)
+	return err == nil && first != cell
+}
+
+// formatOf is the number format of a cell, as it is written; "" for none.
+func (f *File) formatOf(sheet, cell string) string {
+	id, err := f.GetCellStyle(sheet, cell)
+	if err != nil {
+		return ""
+	}
+	s, err := f.GetStyle(id)
+	switch {
+	case err != nil || s.CustomNumFmt == nil && s.NumFmt == 0:
+		return ""
+	case s.CustomNumFmt != nil:
+		return *s.CustomNumFmt
+	}
+	if code, ok := builtInNumFmt[s.NumFmt]; ok {
+		return code
+	}
+	return ofItsCountry(s.NumFmt)
+}
+
+// ofItsCountry is the format of days or of hours for those that each country
+// writes in its own way, "" for the others.
+func ofItsCountry(id int) string {
+	switch {
+	case within(id, 32, 35):
+		return builtInNumFmt[20]
+	case within(id, 27, 36), within(id, 50, 58):
+		return builtInNumFmt[14]
+	}
+	return ""
 }

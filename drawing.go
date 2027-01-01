@@ -16,28 +16,36 @@ import (
 	"encoding/xml"
 	"io"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// prepareDrawing provides a function to prepare drawing ID and XML by given
-// drawingID, worksheet name and default drawingXML.
-func (f *File) prepareDrawing(ws *xlsxWorksheet, drawingID int, sheet, drawingXML string) (int, string) {
-	sheetRelationshipsDrawingXML := "../drawings/drawing" + strconv.Itoa(drawingID) + ".xml"
+// prepareDrawing gives the part of a sheet's drawing, by the name the file has
+// for it, and makes one for a sheet that has none.
+func (f *File) prepareDrawing(ws *xlsxWorksheet, sheet string) string {
 	if ws.Drawing != nil {
-		// The worksheet already has a picture or chart relationships, use the
-		// relationships drawing ../drawings/drawing%d.xml or /xl/drawings/drawing%d.xml.
-		sheetRelationshipsDrawingXML = strings.ReplaceAll(f.getSheetRelationshipsTargetByID(sheet, ws.Drawing.RID), "/xl/drawings/", "../drawings/")
-		drawingID, _ = strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(sheetRelationshipsDrawingXML, "../drawings/drawing"), ".xml"))
-		drawingXML = strings.ReplaceAll(sheetRelationshipsDrawingXML, "..", "xl")
-	} else {
-		// Add first picture for given sheet.
-		sheetXMLPath, _ := f.getSheetXMLPath(sheet)
-		sheetRels := "xl/worksheets/_rels/" + strings.TrimPrefix(sheetXMLPath, "xl/worksheets/") + ".rels"
-		rID := f.addRels(sheetRels, SourceRelationshipDrawingML, sheetRelationshipsDrawingXML, "")
-		f.addSheetDrawing(sheet, rID)
+		if part := drawingPart(f.getSheetRelationshipsTargetByID(sheet, ws.Drawing.RID)); part != "" {
+			return part
+		}
 	}
-	return drawingID, drawingXML
+	name := f.newDrawing()
+	sheetXMLPath, _ := f.getSheetXMLPath(sheet)
+	sheetRels := "xl/worksheets/_rels/" + strings.TrimPrefix(sheetXMLPath, "xl/worksheets/") + ".rels"
+	f.addSheetDrawing(sheet, f.addRels(sheetRels, SourceRelationshipDrawingML, "../drawings/"+name, ""))
+	return "xl/drawings/" + name
+}
+
+// newDrawing gives the name of a new drawing, that no other sheet takes
+// meanwhile.
+func (f *File) newDrawing() string {
+	for n := f.lastDrawing() + 1; ; n++ {
+		name := "drawing" + strconv.Itoa(n) + ".xml"
+		empty, _ := f.readDrawing("xl/drawings/" + name)
+		if _, taken := f.Drawings.LoadOrStore("xl/drawings/"+name, empty); !taken {
+			return name
+		}
+	}
 }
 
 // prepareChartSheetDrawing provides a function to prepare drawing ID and XML
@@ -57,7 +65,7 @@ func (f *File) prepareChartSheetDrawing(cs *xlsxChartsheet, drawingID int, sheet
 // addChart provides a function to create chart as xl/charts/chart%d.xml by
 // given format sets.
 func (f *File) addChart(opts *Chart, comboCharts []*Chart) {
-	count := f.countCharts()
+	count := f.lastChart()
 	xlsxChartSpace := xlsxChartSpace{
 		XMLNSa:         NameSpaceDrawingML.Value,
 		Date1904:       &attrValBool{Val: boolPtr(false)},
@@ -715,9 +723,6 @@ func (f *File) drawStockChart(pa *cPlotArea, opts *Chart) *cPlotArea {
 	plotArea := &cPlotArea{
 		StockChart: []*cCharts{
 			{
-				VaryColors: &attrValBool{
-					Val: opts.VaryColors,
-				},
 				Ser:   f.drawChartSeries(opts),
 				DLbls: f.drawChartDLbls(opts),
 				AxID:  f.genAxID(opts),
@@ -738,7 +743,7 @@ func (f *File) drawStockChart(pa *cPlotArea, opts *Chart) *cPlotArea {
 		}
 	}
 	ser := *plotArea.StockChart[0].Ser
-	ser[0].Val.NumRef.NumCache = &cNumCache{}
+	ser[0].Val.NumRef.NumCache = f.newNumCache("")
 	return plotArea
 }
 
@@ -803,6 +808,26 @@ func (f *File) drawChartShape(opts *Chart) *attrValString {
 	return nil
 }
 
+// drawChartSeriesInvert: bars, columns and bubbles alone say it.
+func drawChartSeriesInvert(opts *Chart) *attrValBool {
+	switch opts.Type {
+	case Line, Line3D, Scatter, Area, AreaStacked, AreaPercentStacked, Area3D, Area3DStacked, Area3DPercentStacked,
+		Pie, Pie3D, PieOfPie, BarOfPie, Doughnut, Radar, Contour, WireframeContour, Surface3D, WireframeSurface3D,
+		StockHighLowClose, StockOpenHighLowClose:
+		return nil
+	}
+	return &attrValBool{Val: boolPtr(false)}
+}
+
+// drawChartSeriesSmooth: lines alone say it.
+func drawChartSeriesSmooth(s ChartSeries, opts *Chart) *attrValBool {
+	switch opts.Type {
+	case Line, Line3D, Scatter, StockHighLowClose, StockOpenHighLowClose:
+		return &attrValBool{Val: boolPtr(s.Line.Smooth)}
+	}
+	return nil
+}
+
 // drawChartSeries provides a function to draw the c:ser element by given
 // format sets.
 func (f *File) drawChartSeries(opts *Chart) *[]cSer {
@@ -812,17 +837,15 @@ func (f *File) drawChartSeries(opts *Chart) *[]cSer {
 			IDx:   &attrValInt{Val: intPtr(k + opts.order)},
 			Order: &attrValInt{Val: intPtr(k + opts.order)},
 			Tx: &cTx{
-				StrRef: &cStrRef{
-					F: opts.Series[k].Name,
-				},
+				StrRef: newStrRef(opts.Series[k].Name),
 			},
 			SpPr:             f.drawChartSeriesSpPr(k, opts),
 			Marker:           f.drawChartSeriesMarker(k, opts),
 			DPt:              f.drawChartSeriesDPt(k, opts),
 			DLbls:            f.drawChartSeriesDLbls(k, opts),
-			InvertIfNegative: &attrValBool{Val: boolPtr(false)},
+			InvertIfNegative: drawChartSeriesInvert(opts),
 			Cat:              f.drawChartSeriesCat(opts.Series[k], opts),
-			Smooth:           &attrValBool{Val: boolPtr(opts.Series[k].Line.Smooth)},
+			Smooth:           drawChartSeriesSmooth(opts.Series[k], opts),
 			Val:              f.drawChartSeriesVal(opts.Series[k], opts),
 			XVal:             f.drawChartSeriesXVal(opts.Series[k], opts),
 			YVal:             f.drawChartSeriesYVal(opts.Series[k], opts),
@@ -926,11 +949,7 @@ func (f *File) drawChartSeriesDPt(i int, opts *Chart) []*cDPt {
 // drawChartSeriesCat provides a function to draw the c:cat element by given
 // chart series and format sets.
 func (f *File) drawChartSeriesCat(v ChartSeries, opts *Chart) *cCat {
-	cat := &cCat{
-		StrRef: &cStrRef{
-			F: v.Categories,
-		},
-	}
+	cat := f.newCat(v.Categories)
 	chartSeriesCat := map[ChartType]*cCat{Scatter: nil, Bubble: nil, Bubble3D: nil}
 	if _, ok := chartSeriesCat[opts.Type]; ok || v.Categories == "" {
 		return nil
@@ -944,7 +963,7 @@ func (f *File) drawChartSeriesVal(v ChartSeries, opts *Chart) *cVal {
 	val := &cVal{
 		NumRef: &cNumRef{
 			F:        v.Values,
-			NumCache: &cNumCache{},
+			NumCache: f.newNumCache(v.Values),
 		},
 	}
 	chartSeriesVal := map[ChartType]*cVal{Scatter: nil, Bubble: nil, Bubble3D: nil}
@@ -993,11 +1012,7 @@ func (f *File) drawChartSeriesMarker(i int, opts *Chart) *cMarker {
 // drawChartSeriesXVal provides a function to draw the c:xVal element by given
 // chart series and format sets.
 func (f *File) drawChartSeriesXVal(v ChartSeries, opts *Chart) *cCat {
-	cat := &cCat{
-		StrRef: &cStrRef{
-			F: v.Categories,
-		},
-	}
+	cat := f.newCat(v.Categories)
 	chartSeriesXVal := map[ChartType]*cCat{Scatter: cat, Bubble: cat, Bubble3D: cat}
 	return chartSeriesXVal[opts.Type]
 }
@@ -1008,7 +1023,7 @@ func (f *File) drawChartSeriesYVal(v ChartSeries, opts *Chart) *cVal {
 	val := &cVal{
 		NumRef: &cNumRef{
 			F:        v.Values,
-			NumCache: &cNumCache{},
+			NumCache: f.newNumCache(v.Values),
 		},
 	}
 	chartSeriesYVal := map[ChartType]*cVal{Scatter: val, Bubble: val, Bubble3D: val}
@@ -1028,7 +1043,7 @@ func (f *File) drawCharSeriesBubbleSize(v ChartSeries, opts *Chart) *cVal {
 	return &cVal{
 		NumRef: &cNumRef{
 			F:        fVal,
-			NumCache: &cNumCache{},
+			NumCache: f.newNumCache(fVal),
 		},
 	}
 }
@@ -1149,6 +1164,7 @@ func (f *File) drawPlotAreaCatAx(pa *cPlotArea, opts *Chart) []*cAxs {
 	if opts.XAxis.TickLabelSkip != 0 {
 		ax.TickLblSkip = &attrValInt{Val: intPtr(opts.XAxis.TickLabelSkip)}
 	}
+	ax.ofItsKind(opts.Type)
 	if opts.order > 0 && opts.YAxis.Secondary && pa.CatAx != nil {
 		ax.AxID = &attrValInt{Val: intPtr(opts.XAxis.axID)}
 		ax.Delete = &attrValBool{Val: boolPtr(true)}
@@ -1157,6 +1173,20 @@ func (f *File) drawPlotAreaCatAx(pa *cPlotArea, opts *Chart) []*cAxs {
 		return []*cAxs{pa.CatAx[0], ax}
 	}
 	return []*cAxs{ax}
+}
+
+// ofItsKind leaves the axis of names, when it is one of numbers or of days,
+// with what one of those has.
+func (ax *cAxs) ofItsKind(t ChartType) {
+	switch t {
+	case Scatter, Bubble, Bubble3D:
+		ax.Auto, ax.LblOffset, ax.TickLblSkip = nil, nil, nil
+	case StockHighLowClose, StockOpenHighLowClose:
+		ax.TickLblSkip = nil
+	default:
+		return
+	}
+	ax.LblAlgn, ax.NoMultiLvlLbl = nil, nil
 }
 
 // drawPlotAreaValAx provides a function to draw the c:valAx element.
@@ -1522,47 +1552,12 @@ func (c *cChart) drawChartLegend(opts *Chart) {
 // deserialization, two different structures: decodeWsDr and encodeWsDr are
 // defined.
 func (f *File) drawingParser(path string) (*xlsxWsDr, int, error) {
-	var (
-		err error
-		ok  bool
-	)
-	_, ok = f.Drawings.Load(path)
-	if !ok {
-		content := xlsxWsDr{
-			NS:  NameSpaceDrawingMLSpreadSheet.Value,
-			Xdr: NameSpaceDrawingMLSpreadSheet.Value,
-			A:   NameSpaceDrawingML.Value,
+	if _, ok := f.Drawings.Load(path); !ok {
+		content, err := f.readDrawing(path)
+		if err != nil {
+			return nil, 0, err
 		}
-		if _, ok = f.Pkg.Load(path); ok { // Append Model
-			decodeWsDr := decodeWsDr{}
-			if err = f.xmlNewDecoder(bytes.NewReader(namespaceStrictToTransitional(f.readXML(path)))).
-				Decode(&decodeWsDr); err != nil && err != io.EOF {
-				return nil, 0, err
-			}
-			content.R, content.Spaces = decodeWsDr.R, f.drawingSpaces(path)
-			for _, v := range decodeWsDr.AlternateContent {
-				content.AlternateContent = append(content.AlternateContent, &xlsxAlternateContent{
-					Content: v.Content,
-					XMLNSMC: SourceRelationshipCompatibility.Value,
-				})
-			}
-			for _, v := range decodeWsDr.AbsoluteAnchor {
-				content.AbsoluteAnchor = append(content.AbsoluteAnchor, &xdrCellAnchor{GraphicFrame: v.Content})
-			}
-			for _, v := range decodeWsDr.OneCellAnchor {
-				content.OneCellAnchor = append(content.OneCellAnchor, &xdrCellAnchor{
-					EditAs:       v.EditAs,
-					GraphicFrame: v.Content,
-				})
-			}
-			for _, v := range decodeWsDr.TwoCellAnchor {
-				content.TwoCellAnchor = append(content.TwoCellAnchor, &xdrCellAnchor{
-					EditAs:       v.EditAs,
-					GraphicFrame: v.Content,
-				})
-			}
-		}
-		f.Drawings.Store(path, &content)
+		f.Drawings.Store(path, content)
 	}
 	var wsDr *xlsxWsDr
 	if drawing, ok := f.Drawings.Load(path); ok && drawing != nil {
@@ -1571,6 +1566,41 @@ func (f *File) drawingParser(path string) (*xlsxWsDr, int, error) {
 	wsDr.mu.Lock()
 	defer wsDr.mu.Unlock()
 	return wsDr, len(wsDr.OneCellAnchor) + len(wsDr.TwoCellAnchor) + 2, nil
+}
+
+// readDrawing is a drawing as the file has it: looked at alone, it is not
+// written again.
+func (f *File) readDrawing(path string) (*xlsxWsDr, error) {
+	content := &xlsxWsDr{
+		NS:  NameSpaceDrawingMLSpreadSheet.Value,
+		Xdr: NameSpaceDrawingMLSpreadSheet.Value,
+		A:   NameSpaceDrawingML.Value,
+	}
+	if _, ok := f.Pkg.Load(path); !ok {
+		return content, nil
+	}
+	decodeWsDr := decodeWsDr{}
+	if err := f.xmlNewDecoder(bytes.NewReader(namespaceStrictToTransitional(f.readXML(path)))).
+		Decode(&decodeWsDr); err != nil && err != io.EOF {
+		return nil, err
+	}
+	content.R, content.Spaces = decodeWsDr.R, f.drawingSpaces(path)
+	for _, v := range decodeWsDr.AlternateContent {
+		content.AlternateContent = append(content.AlternateContent, &xlsxAlternateContent{
+			Content: v.Content,
+			XMLNSMC: SourceRelationshipCompatibility.Value,
+		})
+	}
+	for _, v := range decodeWsDr.AbsoluteAnchor {
+		content.AbsoluteAnchor = append(content.AbsoluteAnchor, &xdrCellAnchor{GraphicFrame: v.Content})
+	}
+	for _, v := range decodeWsDr.OneCellAnchor {
+		content.OneCellAnchor = append(content.OneCellAnchor, &xdrCellAnchor{EditAs: v.EditAs, GraphicFrame: v.Content})
+	}
+	for _, v := range decodeWsDr.TwoCellAnchor {
+		content.TwoCellAnchor = append(content.TwoCellAnchor, &xdrCellAnchor{EditAs: v.EditAs, GraphicFrame: v.Content})
+	}
+	return content, nil
 }
 
 // addDrawingChart provides a function to add chart graphic frame by given
@@ -1582,7 +1612,13 @@ func (f *File) addDrawingChart(sheet, drawingXML, cell string, width, height, rI
 	}
 	width = int(float64(width) * opts.ScaleX)
 	height = int(float64(height) * opts.ScaleY)
-	colStart, rowStart, colEnd, rowEnd, x1, y1, x2, y2 := f.positionObjectPixels(sheet, col, row, width, height, opts)
+	// the anchor says both corners, as Excel writes it for a chart that moves
+	// and keeps its size too: an end left in the first cell would have some
+	// programs draw it no larger than that
+	both := *opts
+	both.Positioning = ""
+	colStart, rowStart, colEnd, rowEnd, x1, y1, x2, y2 := f.positionObjectPixels(sheet, col, row, width, height, &both)
+	colEnd, rowEnd = min(colEnd, MaxColumns-1), min(rowEnd, TotalRows-1)
 	content, cNvPrID, err := f.drawingParser(drawingXML)
 	if err != nil {
 		return err
@@ -1630,6 +1666,8 @@ func (f *File) addDrawingChart(sheet, drawingXML, cell string, width, height, rI
 		FLocksWithSheet:  *opts.Locked,
 		FPrintsWithSheet: *opts.PrintObject,
 	}
+	content.mu.Lock()
+	defer content.mu.Unlock()
 	content.TwoCellAnchor = append(content.TwoCellAnchor, &twoCellAnchor)
 	f.Drawings.Store(drawingXML, content)
 	return err
@@ -1691,11 +1729,11 @@ func (f *File) deleteDrawing(col, row int, drawingXML, drawingType string) ([]st
 		deCellAnchor   *decodeCellAnchor
 	)
 	xdrCellAnchorFuncs := map[string]func(anchor *xdrCellAnchor) bool{
-		"Chart": func(anchor *xdrCellAnchor) bool { return anchor.Pic == nil },
+		"Chart": func(anchor *xdrCellAnchor) bool { return chartIn(anchor.GraphicFrame) != "" },
 		"Pic":   func(anchor *xdrCellAnchor) bool { return anchor.Pic != nil },
 	}
 	decodeCellAnchorFuncs := map[string]func(anchor *decodeCellAnchor) bool{
-		"Chart": func(anchor *decodeCellAnchor) bool { return anchor.Pic == nil },
+		"Chart": func(anchor *decodeCellAnchor) bool { return chartIn(anchor.Content) != "" },
 		"Pic":   func(anchor *decodeCellAnchor) bool { return anchor.Pic != nil },
 	}
 	onAnchorCell := func(c, r int) bool { return c == col && r == row }
@@ -1705,7 +1743,11 @@ func (f *File) deleteDrawing(col, row int, drawingXML, drawingType string) ([]st
 	deleteCellAnchor := func(ca []*xdrCellAnchor) ([]*xdrCellAnchor, error) {
 		for idx := 0; idx < len(ca); idx++ {
 			if err = nil; ca[idx].From != nil && xdrCellAnchorFuncs[drawingType](ca[idx]) {
-				rID = extractEmbedRID(ca[idx].Pic, nil)
+				if drawingType == "Chart" {
+					rID = chartIn(ca[idx].GraphicFrame)
+				} else {
+					rID = extractEmbedRID(ca[idx].Pic, nil)
+				}
 				rIDMaps[rID]++
 				if onAnchorCell(ca[idx].From.Col, ca[idx].From.Row) {
 					refRID = append(refRID, rID)
@@ -1721,7 +1763,11 @@ func (f *File) deleteDrawing(col, row int, drawingXML, drawingType string) ([]st
 				return ca, err
 			}
 			if err = nil; deCellAnchor.From != nil && decodeCellAnchorFuncs[drawingType](deCellAnchor) {
-				rID = extractEmbedRID(nil, deCellAnchor.Pic)
+				if drawingType == "Chart" {
+					rID = chartIn(deCellAnchor.Content)
+				} else {
+					rID = extractEmbedRID(nil, deCellAnchor.Pic)
+				}
 				rIDMaps[rID]++
 				if onAnchorCell(deCellAnchor.From.Col, deCellAnchor.From.Row) {
 					refRID = append(refRID, rID)
@@ -1729,6 +1775,10 @@ func (f *File) deleteDrawing(col, row int, drawingXML, drawingType string) ([]st
 					idx--
 					rIDMaps[rID]--
 				}
+				continue
+			}
+			if drawingType == "Chart" {
+				countCharts(ca[idx].GraphicFrame, rIDMaps) // of a group
 			}
 		}
 		return ca, err
@@ -1739,8 +1789,21 @@ func (f *File) deleteDrawing(col, row int, drawingXML, drawingType string) ([]st
 	if wsDr.TwoCellAnchor, err = deleteCellAnchor(wsDr.TwoCellAnchor); err != nil {
 		return delRID, err
 	}
+	for _, a := range wsDr.AbsoluteAnchor {
+		countCharts(a.GraphicFrame, rIDMaps)
+	}
+	for _, a := range wsDr.AlternateContent {
+		countCharts(a.Content, rIDMaps)
+	}
 	f.Drawings.Store(drawingXML, wsDr)
 	return getUnusedCellAnchorRID(delRID, refRID, rIDMaps), err
+}
+
+// countCharts counts the relationships of the charts in what is drawn and stays.
+func countCharts(drawn string, count map[string]int) {
+	for _, m := range drawnChart.FindAllStringSubmatch(xmlComment.ReplaceAllString(drawn, ""), -1) {
+		count[m[1]+m[2]]++
+	}
 }
 
 // extractEmbedRID returns embed relationship ID by giving cell anchor.
@@ -1776,11 +1839,7 @@ func (f *File) deleteDrawingRels(rels, rID string) {
 	}
 	drawingRels.mu.Lock()
 	defer drawingRels.mu.Unlock()
-	for k, v := range drawingRels.Relationships {
-		if v.ID == rID {
-			drawingRels.Relationships = append(drawingRels.Relationships[:k], drawingRels.Relationships[k+1:]...)
-		}
-	}
+	drawingRels.Relationships = slices.DeleteFunc(drawingRels.Relationships, func(r xlsxRelationship) bool { return r.ID == rID })
 	f.Relationships.Store(rels, drawingRels)
 }
 

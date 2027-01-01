@@ -273,10 +273,8 @@ func (f *File) AddPictureFromBytes(sheet, cell string, pic *Picture) error {
 	f.mu.Unlock()
 	ws.mu.Lock()
 	// Add first picture for given sheet, create xl/drawings/ and xl/drawings/_rels/ folder.
-	drawingID := f.countDrawings() + 1
-	drawingXML := "xl/drawings/drawing" + strconv.Itoa(drawingID) + ".xml"
-	drawingID, drawingXML = f.prepareDrawing(ws, drawingID, sheet, drawingXML)
-	drawingRels := "xl/drawings/_rels/drawing" + strconv.Itoa(drawingID) + ".xml.rels"
+	drawingXML := f.prepareDrawing(ws, sheet)
+	drawingRels := drawingRelsOf(drawingXML)
 	mediaStr := ".." + strings.TrimPrefix(f.addMedia(pic.File, ext), "xl")
 	var drawingRID int
 	if rels, _ := f.relsReader(drawingRels); rels != nil {
@@ -302,7 +300,7 @@ func (f *File) AddPictureFromBytes(sheet, cell string, pic *Picture) error {
 	if err != nil {
 		return err
 	}
-	if err = f.addContentTypePart(drawingID, "drawings"); err != nil {
+	if err = f.addDrawingType(drawingXML); err != nil {
 		return err
 	}
 	f.addSheetNameSpace(sheet, SourceRelationship)
@@ -348,25 +346,6 @@ func (f *File) addSheetPicture(sheet string, rID int) error {
 		RID: "rId" + strconv.Itoa(rID),
 	}
 	return err
-}
-
-// countDrawings provides a function to get drawing files count storage in the
-// folder xl/drawings.
-func (f *File) countDrawings() int {
-	drawings := map[string]struct{}{}
-	f.Pkg.Range(func(k, v interface{}) bool {
-		if strings.Contains(k.(string), "xl/drawings/drawing") {
-			drawings[k.(string)] = struct{}{}
-		}
-		return true
-	})
-	f.Drawings.Range(func(rel, value interface{}) bool {
-		if strings.Contains(rel.(string), "xl/drawings/drawing") {
-			drawings[rel.(string)] = struct{}{}
-		}
-		return true
-	})
-	return len(drawings)
 }
 
 // addDrawingPicture provides a function to add picture by given sheet,
@@ -614,8 +593,11 @@ func (f *File) DeletePicture(sheet, cell string) error {
 	if ws.Drawing == nil {
 		return err
 	}
-	drawingXML := strings.ReplaceAll(f.getSheetRelationshipsTargetByID(sheet, ws.Drawing.RID), "..", "xl")
-	drawingRels := "xl/drawings/_rels/" + filepath.Base(drawingXML) + ".rels"
+	drawingXML := f.drawingOf(ws, sheet)
+	if drawingXML == "" {
+		return nil
+	}
+	drawingRels := drawingRelsOf(drawingXML)
 	rIDs, err := f.deleteDrawing(col, row, drawingXML, "Pic")
 	if err != nil {
 		return err

@@ -90,6 +90,7 @@ const (
 	SourceRelationshipWorkSheet                   = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" // #nosec G101 -- a namespace, not a credential
 	StrictNameSpaceDocumentPropertiesVariantTypes = "http://purl.oclc.org/ooxml/officeDocument/docPropsVTypes"
 	StrictNameSpaceDrawingMLMain                  = "http://purl.oclc.org/ooxml/drawingml/main"
+	StrictNameSpaceDrawingMLSpreadSheet           = "http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing"
 	StrictNameSpaceExtendedProperties             = "http://purl.oclc.org/ooxml/officeDocument/extendedProperties"
 	StrictNameSpaceSpreadSheet                    = "http://purl.oclc.org/ooxml/spreadsheetml/main"
 	StrictSourceRelationship                      = "http://purl.oclc.org/ooxml/officeDocument/relationships"
